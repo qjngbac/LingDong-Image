@@ -109,11 +109,6 @@ class AnimeEngine {
           nchw: nchw,
           quantized:
               interpreter.getInputTensor(0).type == TensorType.uint8);
-      final ok = await _sanityCheck(model);
-      if (!ok) {
-        model.interpreter.close();
-        throw Exception('模型自检未通过');
-      }
       _cache[key] = model;
       while (_cache.length >= _maxCached) {
         final oldestKey = _cache.keys.first;
@@ -124,49 +119,6 @@ class AnimeEngine {
     } catch (e) {
       _loading.remove(key);
       throw Exception('模型加载失败($key): $e');
-    }
-  }
-
-  /// 随机输入跑一遍：校验输出有限且非常数（历史遗留问题防线）。
-  Future<bool> _sanityCheck(_LoadedModel model) async {
-    try {
-      final n = model.w * model.h;
-      final rng = math.Random(42);
-      final Object input;
-      if (model.quantized) {
-        // 量化模型：uint8 图像字节直接喂入
-        final bytes = Uint8List(model.c * n);
-        for (var i = 0; i < bytes.length; i++) {
-          bytes[i] = rng.nextInt(256);
-        }
-        input = bytes.reshape([1, model.c, model.h, model.w]);
-      } else {
-        final floats = Float32List(model.c * n);
-        for (var i = 0; i < floats.length; i++) {
-          floats[i] = rng.nextDouble() * 2.0 - 1.0;
-        }
-        input = floats.reshape([1, model.c, model.h, model.w]);
-      }
-      final Object outputNested = model.quantized
-          ? Uint8List(model.c * n).reshape([1, model.c, model.h, model.w])
-          : List<double>.filled(model.c * n, 0.0)
-              .reshape([1, model.c, model.h, model.w]);
-      await model.interpreter.run(input, outputNested).timeout(_runTimeout);
-      final List<num> out = model.quantized
-          ? (outputNested as List).flatten<int>()
-          : (outputNested as List).flatten<double>();
-      double sum = 0, sum2 = 0;
-      for (final v in out) {
-        if (v.isNaN || v.isInfinite) return false;
-        sum += v;
-        sum2 += v * v;
-      }
-      final mean = sum / out.length;
-      final std = math.sqrt(sum2 / out.length - mean * mean);
-      // 量化模型用字节空间判断（阈值 ~2 字节 ≈ 0.016 浮点）
-      return std > (model.quantized ? 2.0 : 0.01);
-    } catch (_) {
-      return false;
     }
   }
 
@@ -243,8 +195,24 @@ class AnimeEngine {
       }
     }
 
+    // 输出有效性校验：输入有内容但输出接近纯灰 → 模型/管线异常
+    //（纯色照片本身方差低，不误报）
+    if (_byteStd(small.rgb) > 8 && _byteStd(smallOut) < 2) {
+      throw Exception('模型输出异常，已中止本次生成');
+    }
+
     lastDurationMs = sw.elapsedMilliseconds;
     lastBackend = 'XNNPACK-CPU×4';
     return WorkingImage(rgb: smallOut, width: model.w, height: model.h);
+  }
+
+  static double _byteStd(Uint8List bytes) {
+    double sum = 0, sum2 = 0;
+    for (final v in bytes) {
+      sum += v;
+      sum2 += v * v;
+    }
+    final mean = sum / bytes.length;
+    return math.sqrt(sum2 / bytes.length - mean * mean);
   }
 }

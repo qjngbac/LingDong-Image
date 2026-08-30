@@ -19,7 +19,7 @@ BASE = r"D:\material-zcode\StyleTransfer\test\style_models"
 OUT = r"D:\material-zcode\StyleTransfer\app\assets\models"
 IN_NODE = "generator_input"
 OUT_NODE = "generator/G_MODEL/out_layer/Tanh"
-INPUT_SHAPE = {"generator_input": [1, 512, 512, 3]}
+INPUT_SHAPE = {"generator_input": [1, 256, 256, 3]}  # 256：算力 1/4，中端机实机可跑（512 需 90s+ 超时）
 CALI = r"D:\material-zcode\StyleTransfer\test\sample.jpg"
 
 tf1 = tf.compat.v1
