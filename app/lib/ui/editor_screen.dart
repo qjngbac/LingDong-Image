@@ -76,11 +76,27 @@ class _EditorScreenState extends State<EditorScreen> {
     });
   }
 
+  /// 统一释放当前与撤销/重做栈引用的所有动漫结果图（去重防二次 dispose）。
+  /// 退出页面或重载图片（裁剪）时调用。
+  void _releaseAllAnimeImages() {
+    final images = <ui.Image>{
+      ?_animeSmallImg,
+      for (final s in _undoStack) ?s.animeImg,
+      for (final s in _redoStack) ?s.animeImg,
+    };
+    for (final image in images) {
+      image.dispose();
+    }
+    _animeSmallImg = null;
+    _undoStack.clear();
+    _redoStack.clear();
+  }
+
   @override
   void dispose() {
     _ticker?.cancel();
     _originalImg?.dispose();
-    _animeSmallImg?.dispose();
+    _releaseAllAnimeImages();
     super.dispose();
   }
 
@@ -93,13 +109,10 @@ class _EditorScreenState extends State<EditorScreen> {
       if (!mounted) return;
       setState(() {
         _originalImg?.dispose();
-        _animeSmallImg?.dispose();
+        _releaseAllAnimeImages();
         _original = wi;
         _originalImg = uiImg;
-        _animeSmallImg = null;
         _error = null;
-        _undoStack.clear();
-        _redoStack.clear();
       });
     } catch (e) {
       if (!mounted) return;
