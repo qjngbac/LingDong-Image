@@ -30,6 +30,9 @@ android {
             // TODO: Add your own signing config for the release build.
             // Signing with the debug keys for now, so `flutter run --release` works.
             signingConfig = signingConfigs.getByName("debug")
+            // 老版 tensorflow-lite 与 R8 混淆不兼容，个人应用直接关闭压缩
+            isMinifyEnabled = false
+            isShrinkResources = false
         }
     }
 }

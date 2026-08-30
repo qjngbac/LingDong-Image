@@ -50,14 +50,18 @@ PowerShell 下环境变量的等价写法见 [docs/03-环境与构建.md](docs/0
 - [x] M2：动漫化推理（tflite_flutter 0.11 IsolateInterpreter，NCHW/NHWC 自适应，强度混合不复推理）
 - [x] M3：复古滤镜（Flutter fragment shader：调色/伽马/褪色/颗粒/暗角/饱和度，6 个预设，实时预览）
 - [x] `flutter analyze` 零问题、单元测试通过
-- [x] **debug APK 构建成功**：`app/build/app/outputs/flutter-apk/app-debug.apk`
-- [ ] M4：真机验证与打磨（见下"已知限制"）
+- [x] **构建全部通过**：debug APK + release 分包 APK（arm64 34MB / armeabi 29MB / x86_64 38MB）
+- [ ] M4：真机验证与打磨（装到手机实测，见"已知限制"）
 
 ## 安装到手机（30 秒）
 
-1. 手机开"开发者选项 → USB 调试"，连电脑后：
-   `source tools/env.sh && cd app && flutter install`
-2. 或直接把 `app/build/app/outputs/flutter-apk/app-debug.apk` 传到手机上点击安装。
+装 **release 版**（更小更快）：
+
+- 现代手机（arm64）：`app/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk`（34 MB）
+- 老手机（armeabi-v7a）：`app/build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk`
+
+把 APK 传到手机点击安装即可；或连上 USB（开发者选项 → USB 调试）后：
+`source tools/env.sh && cd app && flutter install`。
 
 ## 已知限制
 
