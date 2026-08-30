@@ -51,6 +51,33 @@ vec3 sketch(vec2 uv, vec2 texel) {
   return vec3(v);
 }
 
+// 边缘强度 0..1（用于漫画/版画描线）
+float edgeAmount(vec2 uv, vec2 texel, float strength) {
+  float gx = lumAt(uv + vec2(texel.x, 0.0)) - lumAt(uv - vec2(texel.x, 0.0));
+  float gy = lumAt(uv + vec2(0.0, texel.y)) - lumAt(uv - vec2(0.0, texel.y));
+  return clamp(length(vec2(gx, gy)) * strength, 0.0, 1.0);
+}
+
+vec3 posterize(vec3 c, float levels) {
+  c = clamp(c, 0.0, 1.0);
+  return floor(c * (levels - 1.0) + 0.5) / (levels - 1.0);
+}
+
+// 版画：高对比二值倾向 + 描线
+vec3 woodcut(vec3 c, float edge) {
+  float g = dot(clamp(c, 0.0, 1.0), LUMA);
+  float v = smoothstep(0.28, 0.72, g);
+  v = mix(v, 1.0 - edge, 0.35);
+  return vec3(clamp(v, 0.0, 1.0));
+}
+
+// 蓝晒：明度映射为蓝白双色调
+vec3 cyanotype(vec3 c) {
+  float g = dot(clamp(c, 0.0, 1.0), LUMA);
+  float v = pow(1.0 - g, 0.85);
+  return mix(vec3(0.90, 0.96, 1.0), vec3(0.03, 0.13, 0.35), v);
+}
+
 // Kuwahara 水彩（象限方差最小者胜出）
 vec3 kuwahara(vec2 uv, vec2 texel) {
   const float R = 3.0;
@@ -86,7 +113,17 @@ void main() {
   vec2 texel = 1.0 / uSize;
 
   vec3 img = mixedAt(uv);
-  if (uMode > 1.5) {
+  if (uMode > 4.5) {
+    img = cyanotype(img);
+  } else if (uMode > 3.5) {
+    float edge = edgeAmount(uv, texel, 4.0);
+    img = woodcut(img, edge);
+  } else if (uMode > 2.5) {
+    // 漫画：色阶分离 + 描线
+    float edge = edgeAmount(uv, texel, 4.5);
+    vec3 p = posterize(img, 4.0);
+    img = mix(p, vec3(0.04), edge * 0.9);
+  } else if (uMode > 1.5) {
     img = kuwahara(uv, texel);
   } else if (uMode > 0.5) {
     img = sketch(uv, texel);

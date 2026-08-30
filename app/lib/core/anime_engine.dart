@@ -29,6 +29,7 @@ class _LoadedModel {
   final int h;
   final int w;
   final bool nchw;
+  final bool quantized; // int8/uint8 量化模型：输入输出均为 uint8 图像字节
 
   _LoadedModel({
     required this.interpreter,
@@ -36,6 +37,7 @@ class _LoadedModel {
     required this.h,
     required this.w,
     required this.nchw,
+    required this.quantized,
   });
 }
 
@@ -100,7 +102,13 @@ class AnimeEngine {
       }
       final iso = await IsolateInterpreter.create(address: interpreter.address);
       final model = _LoadedModel(
-          interpreter: iso, c: c, h: h, w: w, nchw: nchw);
+          interpreter: iso,
+          c: c,
+          h: h,
+          w: w,
+          nchw: nchw,
+          quantized:
+              interpreter.getInputTensor(0).type == TensorType.uint8);
       final ok = await _sanityCheck(model);
       if (!ok) {
         model.interpreter.close();
@@ -124,16 +132,29 @@ class AnimeEngine {
     try {
       final n = model.w * model.h;
       final rng = math.Random(42);
-      final input = Float32List(model.c * n);
-      for (var i = 0; i < input.length; i++) {
-        input[i] = rng.nextDouble() * 2.0 - 1.0;
+      final Object input;
+      if (model.quantized) {
+        // 量化模型：uint8 图像字节直接喂入
+        final bytes = Uint8List(model.c * n);
+        for (var i = 0; i < bytes.length; i++) {
+          bytes[i] = rng.nextInt(256);
+        }
+        input = bytes.reshape([1, model.c, model.h, model.w]);
+      } else {
+        final floats = Float32List(model.c * n);
+        for (var i = 0; i < floats.length; i++) {
+          floats[i] = rng.nextDouble() * 2.0 - 1.0;
+        }
+        input = floats.reshape([1, model.c, model.h, model.w]);
       }
-      final output = Float32List(model.c * n);
-      final outputNested = output.reshape([1, model.c, model.h, model.w]);
-      await model.interpreter
-          .run(input.reshape([1, model.c, model.h, model.w]), outputNested)
-          .timeout(_runTimeout);
-      final out = outputNested.flatten<double>();
+      final Object outputNested = model.quantized
+          ? Uint8List(model.c * n).reshape([1, model.c, model.h, model.w])
+          : List<double>.filled(model.c * n, 0.0)
+              .reshape([1, model.c, model.h, model.w]);
+      await model.interpreter.run(input, outputNested).timeout(_runTimeout);
+      final List<num> out = model.quantized
+          ? (outputNested as List).flatten<int>()
+          : (outputNested as List).flatten<double>();
       double sum = 0, sum2 = 0;
       for (final v in out) {
         if (v.isNaN || v.isInfinite) return false;
@@ -142,7 +163,8 @@ class AnimeEngine {
       }
       final mean = sum / out.length;
       final std = math.sqrt(sum2 / out.length - mean * mean);
-      return std > 0.01;
+      // 量化模型用字节空间判断（阈值 ~2 字节 ≈ 0.016 浮点）
+      return std > (model.quantized ? 2.0 : 0.01);
     } catch (_) {
       return false;
     }
@@ -158,30 +180,25 @@ class AnimeEngine {
     final n = model.w * model.h;
     final small = src.resize(model.w, model.h);
 
-    final input = Float32List(model.c * n);
-    for (var i = 0; i < n; i++) {
-      final r = small.rgb[i * 3] / 127.5 - 1.0;
-      final g = small.rgb[i * 3 + 1] / 127.5 - 1.0;
-      final b = small.rgb[i * 3 + 2] / 127.5 - 1.0;
-      if (model.nchw) {
-        input[i] = r;
-        input[n + i] = g;
-        input[2 * n + i] = b;
-      } else {
-        input[i * 3] = r;
-        input[i * 3 + 1] = g;
-        input[i * 3 + 2] = b;
+    final Object input;
+    if (model.quantized) {
+      // 量化模型：[-1,1] 已在训练期编码进 uint8 量化参数，直接喂图像字节
+      input = small.rgb.reshape([1, model.c, model.h, model.w]);
+    } else {
+      final floats = Float32List(model.c * n);
+      for (var i = 0; i < n; i++) {
+        floats[i * 3] = small.rgb[i * 3] / 127.5 - 1.0;
+        floats[i * 3 + 1] = small.rgb[i * 3 + 1] / 127.5 - 1.0;
+        floats[i * 3 + 2] = small.rgb[i * 3 + 2] / 127.5 - 1.0;
       }
+      input = floats.reshape([1, model.c, model.h, model.w]);
     }
 
-    final output = Float32List(model.c * n);
-    // 注意：reshape 返回的是嵌套副本，IsolateInterpreter 把结果写进这个副本，
-    // 必须从副本读回（曾因读原始数组拿到全零 → 输出全灰）。
-    final outputNested = output.reshape([1, model.c, model.h, model.w]);
+    final List outputNested = model.quantized
+        ? Uint8List(model.c * n).reshape([1, model.c, model.h, model.w])
+        : Float32List(model.c * n).reshape([1, model.c, model.h, model.w]);
     try {
-      await model.interpreter
-          .run(input.reshape([1, model.c, model.h, model.w]), outputNested)
-          .timeout(_runTimeout);
+      await model.interpreter.run(input, outputNested).timeout(_runTimeout);
     } on TimeoutException {
       // 释放卡住的实例（连带杀掉 isolate），下次重试重新加载
       _cache.remove(styleKey);
@@ -189,23 +206,31 @@ class AnimeEngine {
       throw Exception(
           '推理超时（90 秒），已中止。设备性能不足或系统限制了后台运行。');
     }
-    final outFlat = outputNested.flatten<double>();
 
     final smallOut = Uint8List(n * 3);
-    for (var i = 0; i < n; i++) {
-      double r, g, b;
-      if (model.nchw) {
-        r = outFlat[i];
-        g = outFlat[n + i];
-        b = outFlat[2 * n + i];
-      } else {
-        r = outFlat[i * 3];
-        g = outFlat[i * 3 + 1];
-        b = outFlat[i * 3 + 2];
+    if (model.quantized) {
+      // uint8 输出即近似像素值（量化零点 128/scale 2^-7，直接取字节）
+      final bytes = outputNested.flatten<int>();
+      for (var i = 0; i < bytes.length; i++) {
+        smallOut[i] = bytes[i].clamp(0, 255);
       }
-      smallOut[i * 3] = ((r + 1.0) * 127.5).round().clamp(0, 255);
-      smallOut[i * 3 + 1] = ((g + 1.0) * 127.5).round().clamp(0, 255);
-      smallOut[i * 3 + 2] = ((b + 1.0) * 127.5).round().clamp(0, 255);
+    } else {
+      final outFlat = outputNested.flatten<double>();
+      for (var i = 0; i < n; i++) {
+        double r, g, b;
+        if (model.nchw) {
+          r = outFlat[i];
+          g = outFlat[n + i];
+          b = outFlat[2 * n + i];
+        } else {
+          r = outFlat[i * 3];
+          g = outFlat[i * 3 + 1];
+          b = outFlat[i * 3 + 2];
+        }
+        smallOut[i * 3] = ((r + 1.0) * 127.5).round().clamp(0, 255);
+        smallOut[i * 3 + 1] = ((g + 1.0) * 127.5).round().clamp(0, 255);
+        smallOut[i * 3 + 2] = ((b + 1.0) * 127.5).round().clamp(0, 255);
+      }
     }
 
     lastDurationMs = sw.elapsedMilliseconds;

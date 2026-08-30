@@ -13,6 +13,7 @@ class AnimePanel extends StatelessWidget {
   final VoidCallback onClear;
   final double animeStrength;
   final ValueChanged<double> onStrengthChanged;
+  final VoidCallback? onStrengthChangeEnd;
   final String? error;
   final String? timeInfo;
 
@@ -26,6 +27,7 @@ class AnimePanel extends StatelessWidget {
     required this.onClear,
     required this.animeStrength,
     required this.onStrengthChanged,
+    this.onStrengthChangeEnd,
     required this.error,
     required this.timeInfo,
   });
@@ -85,6 +87,9 @@ class AnimePanel extends StatelessWidget {
                   value: animeStrength,
                   label: '${(animeStrength * 100).round()}%',
                   onChanged: onStrengthChanged,
+                  onChangeEnd: onStrengthChangeEnd == null
+                      ? null
+                      : (_) => onStrengthChangeEnd!(),
                 ),
               ),
               if (timeInfo != null)
@@ -109,6 +114,7 @@ class FilmPanel extends StatelessWidget {
   final ValueChanged<int> onPresetChanged;
   final double filmStrength;
   final ValueChanged<double> onStrengthChanged;
+  final VoidCallback? onStrengthChangeEnd;
 
   const FilmPanel({
     super.key,
@@ -116,6 +122,7 @@ class FilmPanel extends StatelessWidget {
     required this.onPresetChanged,
     required this.filmStrength,
     required this.onStrengthChanged,
+    this.onStrengthChangeEnd,
   });
 
   @override
@@ -146,6 +153,9 @@ class FilmPanel extends StatelessWidget {
                 value: filmStrength,
                 label: '${(filmStrength * 100).round()}%',
                 onChanged: preset.isNone ? null : onStrengthChanged,
+                onChangeEnd: preset.isNone || onStrengthChangeEnd == null
+                    ? null
+                    : (_) => onStrengthChangeEnd!(),
               ),
             ),
           ],

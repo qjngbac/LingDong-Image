@@ -43,7 +43,17 @@ class _BatchScreenState extends State<BatchScreen> {
   bool _animeEnabled = true;
   double _animeStrength = 0.8;
   int _presetIndex = 0;
-  final double _filmStrength = 1.0;
+  double _filmStrength = 1.0;
+
+  String get _currentTag {
+    if (_animeEnabled) {
+      final style = kAnimeStyles[_styleIndex].label;
+      final preset = kFilmPresets[_presetIndex];
+      return preset.isNone ? style : '$style+滤镜';
+    }
+    final preset = kFilmPresets[_presetIndex];
+    return preset.isNone ? '原片' : preset.name;
+  }
 
   @override
   void initState() {
@@ -64,18 +74,13 @@ class _BatchScreenState extends State<BatchScreen> {
         item.status = _ItemStatus.waiting;
       }
     });
-    for (var i = 0; i < _items.length; i++) {
-      final item = _items[i];
+    for (var i = 0; i < _items.length; i++) {      final item = _items[i];
       if (!mounted) return;
       setState(() => item.status = _ItemStatus.running);
       try {
         final bytes = await _processOne(item.path);
         await Gal.putImageBytes(bytes, album: '灵动图片');
-        final dir = await HistoryStore.dir();
-        final file =
-            File('${dir.path}/batch_${DateTime.now().millisecondsSinceEpoch}_$i.jpg');
-        await file.writeAsBytes(bytes);
-        await HistoryStore.add(file.path);
+        await HistoryStore.add(bytes, tag: _currentTag);
         if (!mounted) return;
         setState(() {
           item.status = _ItemStatus.done;
@@ -115,8 +120,7 @@ class _BatchScreenState extends State<BatchScreen> {
         preset: preset,
         animeStrength: animeImg != null ? _animeStrength : 0.0,
         filmStrength: preset.isNone ? 0.0 : _filmStrength,
-      );
-    } finally {
+      );    } finally {
       originalImg.dispose();
       animeImg?.dispose();
     }
@@ -182,6 +186,24 @@ class _BatchScreenState extends State<BatchScreen> {
                 onSelected:
                     _running ? null : (_) => setState(() => _presetIndex = i),
               ),
+            ),
+          ),
+          SizedBox(
+            height: 44,
+            child: Row(
+              children: [
+                const Text('滤镜强度'),
+                Expanded(
+                  child: Slider(
+                    value: _filmStrength,
+                    label: '${(_filmStrength * 100).round()}%',
+                    divisions: 20,
+                    onChanged: kFilmPresets[_presetIndex].isNone || _running
+                        ? null
+                        : (v) => setState(() => _filmStrength = v),
+                  ),
+                ),
+              ],
             ),
           ),
           Padding(

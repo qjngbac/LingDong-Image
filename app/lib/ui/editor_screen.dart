@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:gal/gal.dart';
+import 'package:image_cropper/image_cropper.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../core/anime_engine.dart';
@@ -12,6 +14,17 @@ import '../core/working_image.dart';
 import '../filters/film_presets.dart';
 import 'widgets/edit_panels.dart';
 import 'widgets/film_views.dart';
+
+/// 编辑器状态快照（撤销/重作用；ui.Image 是不可变的，快照只存引用）。
+class _EditorSnapshot {
+  final ui.Image? animeImg;
+  final double animeStrength;
+  final double filmStrength;
+  final int presetIndex;
+
+  _EditorSnapshot(this.animeImg, this.animeStrength, this.filmStrength,
+      this.presetIndex);
+}
 
 class EditorScreen extends StatefulWidget {
   final String imagePath;
@@ -43,7 +56,14 @@ class _EditorScreenState extends State<EditorScreen> {
   double _filmStrength = 1.0;
   bool _compare = false;
   double _split = 0.5;
-  int _tab = 0; // 0 动漫 1 胶片
+  int _tab = 0; // 0 动漫 1 效果
+
+  int _elapsedSec = 0;
+  Timer? _ticker;
+
+  final List<_EditorSnapshot> _undoStack = [];
+  final List<_EditorSnapshot> _redoStack = [];
+  static const _undoCap = 12;
 
   @override
   void initState() {
@@ -58,19 +78,28 @@ class _EditorScreenState extends State<EditorScreen> {
 
   @override
   void dispose() {
+    _ticker?.cancel();
     _originalImg?.dispose();
     _animeSmallImg?.dispose();
     super.dispose();
   }
 
-  Future<void> _loadImage() async {
+  Future<void> _loadImage() => _loadFromPath(widget.imagePath);
+
+  Future<void> _loadFromPath(String path) async {
     try {
-      final wi = await WorkingImage.fromFile(widget.imagePath);
+      final wi = await WorkingImage.fromFile(path);
       final uiImg = await wi.toUiImage();
       if (!mounted) return;
       setState(() {
+        _originalImg?.dispose();
+        _animeSmallImg?.dispose();
         _original = wi;
         _originalImg = uiImg;
+        _animeSmallImg = null;
+        _error = null;
+        _undoStack.clear();
+        _redoStack.clear();
       });
     } catch (e) {
       if (!mounted) return;
@@ -82,11 +111,78 @@ class _EditorScreenState extends State<EditorScreen> {
   FilmPreset get _preset => kFilmPresets[_presetIndex];
   bool get _filmActive => !_preset.isNone && _filmStrength > 0;
 
-  String? get _timeInfo {
+  String get _timeInfo {
     final ms = AnimeEngine.instance.lastDurationMs;
-    if (!_hasAnime || ms == null) return null;
+    if (!_hasAnime || ms == null) return '';
     final backend = AnimeEngine.instance.lastBackend ?? 'CPU';
     return '${(ms / 1000).toStringAsFixed(1)} 秒 · $backend';
+  }
+
+  // ---- 撤销/重做 ----
+  _EditorSnapshot _snapshot() => _EditorSnapshot(
+      _animeSmallImg, _animeStrength, _filmStrength, _presetIndex);
+
+  void _pushUndo() {
+    _undoStack.add(_snapshot());
+    if (_undoStack.length > _undoCap) _undoStack.removeAt(0);
+    _redoStack.clear();
+  }
+
+  void _applySnapshot(_EditorSnapshot s) {
+    setState(() {
+      _animeSmallImg = s.animeImg;
+      _animeStrength = s.animeStrength;
+      _filmStrength = s.filmStrength;
+      _presetIndex = s.presetIndex;
+    });
+  }
+
+  void _undo() {
+    if (_undoStack.isEmpty) return;
+    _redoStack.add(_snapshot());
+    _applySnapshot(_undoStack.removeLast());
+  }
+
+  void _redo() {
+    if (_redoStack.isEmpty) return;
+    _undoStack.add(_snapshot());
+    _applySnapshot(_redoStack.removeLast());
+  }
+
+  // ---- 裁剪 ----
+  Future<void> _crop() async {
+    try {
+      final cropped = await ImageCropper().cropImage(
+        sourcePath: widget.imagePath,
+        uiSettings: [
+          AndroidUiSettings(
+            toolbarTitle: '裁剪与旋转',
+            lockAspectRatio: false,
+            initAspectRatio: CropAspectRatioPreset.original,
+            aspectRatioPresets: const [
+              CropAspectRatioPreset.original,
+              CropAspectRatioPreset.square,
+              CropAspectRatioPreset.ratio4x3,
+              CropAspectRatioPreset.ratio3x2,
+              CropAspectRatioPreset.ratio16x9,
+            ],
+          ),
+        ],
+      );
+      if (cropped == null) return;
+      await _loadFromPath(cropped.path);
+    } catch (e) {
+      if (mounted) setState(() => _error = '裁剪失败：$e');
+    }
+  }
+
+  // ---- 动漫化 ----
+  void _startTicker() {
+    _elapsedSec = 0;
+    _ticker?.cancel();
+    _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted && _running) setState(() => _elapsedSec++);
+    });
   }
 
   Future<void> _runAnime() async {
@@ -95,11 +191,13 @@ class _EditorScreenState extends State<EditorScreen> {
       _running = true;
       _error = null;
     });
+    _startTicker();
     try {
       final small = await AnimeEngine.instance
           .stylize(_original!, styleKey: kAnimeStyles[_styleIndex].key);
       final img = await small.toUiImage();
       if (!mounted) return;
+      _pushUndo();
       setState(() {
         _animeSmallImg?.dispose();
         _animeSmallImg = img;
@@ -107,17 +205,21 @@ class _EditorScreenState extends State<EditorScreen> {
     } catch (e) {
       if (mounted) setState(() => _error = '$e');
     } finally {
+      _ticker?.cancel();
       if (mounted) setState(() => _running = false);
     }
   }
 
   Future<void> _clearAnime() async {
+    if (!_hasAnime) return;
+    _pushUndo();
     setState(() {
       _animeSmallImg?.dispose();
       _animeSmallImg = null;
     });
   }
 
+  // ---- 导出 ----
   Future<Uint8List> _exportBytes({bool png = false}) async {
     final program = _program;
     final original = _originalImg;
@@ -135,6 +237,15 @@ class _EditorScreenState extends State<EditorScreen> {
       filmStrength: _filmActive ? _filmStrength : 0.0,
       png: png,
     );
+  }
+
+  String get _currentTag {
+    if (_hasAnime) {
+      final style = kAnimeStyles[_styleIndex].label;
+      return _filmActive ? '$style+滤镜' : style;
+    }
+    if (_filmActive) return _preset.name;
+    return '原片';
   }
 
   Future<void> _save() async {
@@ -164,12 +275,7 @@ class _EditorScreenState extends State<EditorScreen> {
     try {
       final bytes = await _exportBytes(png: format == 'png');
       await Gal.putImageBytes(bytes, album: '灵动图片');
-      final dir = await HistoryStore.dir();
-      final ext = format == 'png' ? 'png' : 'jpg';
-      final file =
-          File('${dir.path}/styled_${DateTime.now().millisecondsSinceEpoch}.$ext');
-      await file.writeAsBytes(bytes);
-      await HistoryStore.add(file.path);
+      await HistoryStore.add(bytes, tag: _currentTag);
       if (!mounted) return;
       ScaffoldMessenger.of(context)
           .showSnackBar(const SnackBar(content: Text('已保存到相册（灵动图片相册）')));
@@ -214,6 +320,21 @@ class _EditorScreenState extends State<EditorScreen> {
       appBar: AppBar(
         title: const Text('灵动图片'),
         actions: [
+          IconButton(
+            tooltip: '撤销',
+            icon: const Icon(Icons.undo),
+            onPressed: _undoStack.isEmpty ? null : _undo,
+          ),
+          IconButton(
+            tooltip: '重做',
+            icon: const Icon(Icons.redo),
+            onPressed: _redoStack.isEmpty ? null : _redo,
+          ),
+          IconButton(
+            tooltip: '裁剪/旋转',
+            icon: const Icon(Icons.crop_rotate),
+            onPressed: _running || _saving ? null : _crop,
+          ),
           if (_originalImg != null)
             IconButton(
               tooltip: '前后对比',
@@ -274,16 +395,20 @@ class _EditorScreenState extends State<EditorScreen> {
                             animeStrength: _hasAnime ? _animeStrength : 0.0,
                           ),
                         if (_running || _saving)
-                          const ColoredBox(
+                          ColoredBox(
                             color: Colors.black38,
                             child: Center(
                               child: Column(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  CircularProgressIndicator(),
-                                  SizedBox(height: 12),
-                                  Text('处理中…',
-                                      style: TextStyle(color: Colors.white)),
+                                  const CircularProgressIndicator(),
+                                  const SizedBox(height: 12),
+                                  Text(
+                                    _running
+                                        ? '处理中… ${_elapsedSec > 0 ? '$_elapsedSec 秒' : ''}'
+                                        : '保存中…',
+                                    style: const TextStyle(color: Colors.white),
+                                  ),
                                 ],
                               ),
                             ),
@@ -335,15 +460,20 @@ class _EditorScreenState extends State<EditorScreen> {
                 onClear: _clearAnime,
                 animeStrength: _animeStrength,
                 onStrengthChanged: (v) => setState(() => _animeStrength = v),
+                onStrengthChangeEnd: _hasAnime ? _pushUndo : null,
                 error: _error,
                 timeInfo: _timeInfo,
               )
             else
               FilmPanel(
                 presetIndex: _presetIndex,
-                onPresetChanged: (i) => setState(() => _presetIndex = i),
+                onPresetChanged: (i) {
+                  _pushUndo();
+                  setState(() => _presetIndex = i);
+                },
                 filmStrength: _filmStrength,
                 onStrengthChanged: (v) => setState(() => _filmStrength = v),
+                onStrengthChangeEnd: _filmActive ? _pushUndo : null,
               ),
           ],
         ),
@@ -351,3 +481,4 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 }
+

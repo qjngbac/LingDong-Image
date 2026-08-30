@@ -6,15 +6,17 @@ import 'package:share_plus/share_plus.dart';
 import '../core/history.dart';
 import 'editor_screen.dart';
 
-/// 全屏图片查看器：双指缩放/拖动，支持分享、继续编辑、删除。
+/// 全屏图片查看器：双指缩放/拖动/双击缩放，支持分享、继续编辑、删除。
 /// 返回 true 表示该记录已被删除。
 class PhotoViewerScreen extends StatefulWidget {
   final String path;
+  final String? tag; // 使用的风格（可空）
 
-  const PhotoViewerScreen({super.key, required this.path});
+  const PhotoViewerScreen({super.key, required this.path, this.tag});
 
-  static Route<bool> route(String path) => MaterialPageRoute<bool>(
-        builder: (_) => PhotoViewerScreen(path: path),
+  static Route<bool> route(String path, [String? tag]) =>
+      MaterialPageRoute<bool>(
+        builder: (_) => PhotoViewerScreen(path: path, tag: tag),
       );
 
   @override
@@ -87,7 +89,10 @@ class _PhotoViewerScreenState extends State<PhotoViewerScreen> {
         foregroundColor: Colors.white,
         title: GestureDetector(
           onTap: () => setState(() => _barsVisible = !_barsVisible),
-          child: Text(name, style: const TextStyle(fontSize: 14)),
+          child: Text(
+            widget.tag != null ? '${widget.tag} · $name' : name,
+            style: const TextStyle(fontSize: 14),
+          ),
         ),
         actions: [
           if (_barsVisible) ...[
@@ -99,6 +104,21 @@ class _PhotoViewerScreenState extends State<PhotoViewerScreen> {
       ),
       body: GestureDetector(
         onTap: () => setState(() => _barsVisible = !_barsVisible),
+        onDoubleTapDown: (d) {
+          final scale = _transform.value.getMaxScaleOnAxis();
+          if (scale > 1.4) {
+            // 已放大 → 复位
+            _transform.value = Matrix4.identity();
+          } else {
+            // 以点击位置为中心放大 2.5 倍
+            const target = 2.5;
+            final x = d.localPosition.dx * (1 - target);
+            final y = d.localPosition.dy * (1 - target);
+            _transform.value = Matrix4.identity()
+              ..translateByDouble(x, y, 0, 1)
+              ..scaleByDouble(target, target, 1, 1);
+          }
+        },
         child: InteractiveViewer(
           transformationController: _transform,
           maxScale: 5,

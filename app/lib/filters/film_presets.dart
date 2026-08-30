@@ -93,6 +93,37 @@ const kFilmPresets = <FilmPreset>[
     fade: 0.02,
     vignette: 0.20,
   ),
+  FilmPreset(
+    name: '油画厚涂',
+    mode: 2,
+    colorMul: [1.03, 1.00, 1.00],
+    sat: 1.35,
+    gamma: 0.94,
+    fade: 0.02,
+    vignette: 0.30,
+    grain: 0.03,
+  ),
+  FilmPreset(
+    name: '漫画',
+    mode: 3,
+    sat: 1.35,
+    gamma: 0.92,
+    grain: 0.03,
+    vignette: 0.25,
+  ),
+  FilmPreset(
+    name: '版画',
+    mode: 4,
+    sat: 0.15,
+    grain: 0.06,
+    vignette: 0.30,
+  ),
+  FilmPreset(
+    name: '蓝晒',
+    mode: 5,
+    grain: 0.04,
+    vignette: 0.35,
+  ),
 ];
 
 /// shaders/film.frag 中 uniform float 的槽位（按声明顺序）。
