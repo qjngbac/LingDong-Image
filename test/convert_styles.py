@@ -55,24 +55,12 @@ def inspect_pb(pb_path):
 
 
 def to_tflite(pb_path, out_path, in_name, out_name):
-    # 必须固定输入尺寸：XNNPack delegate 不支持动态形状模型，
-    # 动态模型在 Android 上创建解释器直接失败（实机教训 v1.2.1）
+    # 必须固定输入尺寸（XNNPack 不支持动态形状）；
+    # 不做任何量化：int8 在实机 XNNPack 上自检不过（v1.4.0 教训），
+    # fp32 与已验证的人像模型格式完全一致，可靠性优先。
     converter = tf1.lite.TFLiteConverter.from_frozen_graph(
         pb_path, input_arrays=[in_name], output_arrays=[out_name],
         input_shapes=INPUT_SHAPE)
-    # int8 全整数量化（2.36MB，约为 fp16 一半；质量经目检与相关性验证）
-    converter.optimizations = [tf.lite.Optimize.DEFAULT]
-
-    def representative_dataset():
-        base = Image.open(CALI).convert("RGB").resize((512, 512))
-        for f in (1.0, 0.7, 1.3):
-            arr = (np.asarray(base, np.float32) * f).clip(0, 255) / 127.5 - 1.0
-            yield [np.ascontiguousarray(arr.astype(np.float32))[np.newaxis]]
-
-    converter.representative_dataset = representative_dataset
-    converter.target_spec.supported_ops = [tf.lite.OpsSet.TFLITE_BUILTINS_INT8]
-    converter.inference_input_type = tf.uint8
-    converter.inference_output_type = tf.uint8
     tfl = converter.convert()
     with open(out_path, "wb") as f:
         f.write(tfl)

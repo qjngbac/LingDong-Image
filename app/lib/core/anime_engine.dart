@@ -185,11 +185,21 @@ class AnimeEngine {
       // 量化模型：[-1,1] 已在训练期编码进 uint8 量化参数，直接喂图像字节
       input = small.rgb.reshape([1, model.c, model.h, model.w]);
     } else {
+      // fp32 模型：按张量布局打包（人像为 NCHW 平面存储，风格为 NHWC 交错）
       final floats = Float32List(model.c * n);
       for (var i = 0; i < n; i++) {
-        floats[i * 3] = small.rgb[i * 3] / 127.5 - 1.0;
-        floats[i * 3 + 1] = small.rgb[i * 3 + 1] / 127.5 - 1.0;
-        floats[i * 3 + 2] = small.rgb[i * 3 + 2] / 127.5 - 1.0;
+        final r = small.rgb[i * 3] / 127.5 - 1.0;
+        final g = small.rgb[i * 3 + 1] / 127.5 - 1.0;
+        final b = small.rgb[i * 3 + 2] / 127.5 - 1.0;
+        if (model.nchw) {
+          floats[i] = r;
+          floats[n + i] = g;
+          floats[2 * n + i] = b;
+        } else {
+          floats[i * 3] = r;
+          floats[i * 3 + 1] = g;
+          floats[i * 3 + 2] = b;
+        }
       }
       input = floats.reshape([1, model.c, model.h, model.w]);
     }
