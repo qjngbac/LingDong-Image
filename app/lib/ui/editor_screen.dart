@@ -39,6 +39,7 @@ class _EditorScreenState extends State<EditorScreen> {
   String? _error;
   double _animeStrength = 0.8;
   int _styleIndex = 0;
+  int _quality = kQualityFast; // 快速 256 / 高清 512
   int _presetIndex = 0;
   double _filmStrength = 1.0;
   bool _compare = false;
@@ -82,6 +83,13 @@ class _EditorScreenState extends State<EditorScreen> {
   FilmPreset get _preset => kFilmPresets[_presetIndex];
   bool get _filmActive => !_preset.isNone && _filmStrength > 0;
 
+  String? get _timeInfo {
+    final ms = AnimeEngine.instance.lastDurationMs;
+    if (!_hasAnime || ms == null) return null;
+    final backend = AnimeEngine.instance.lastBackend ?? 'CPU';
+    return '${(ms / 1000).toStringAsFixed(1)} 秒 · $backend';
+  }
+
   Future<void> _runAnime() async {
     if (_original == null || _running) return;
     setState(() {
@@ -89,8 +97,11 @@ class _EditorScreenState extends State<EditorScreen> {
       _error = null;
     });
     try {
-      final small = await AnimeEngine.instance
-          .stylize(_original!, styleKey: kAnimeStyles[_styleIndex].key);
+      final small = await AnimeEngine.instance.stylize(
+        _original!,
+        styleKey: kAnimeStyles[_styleIndex].key,
+        quality: _quality,
+      );
       final img = await small.toUiImage();
       if (!mounted) return;
       setState(() {
@@ -98,7 +109,7 @@ class _EditorScreenState extends State<EditorScreen> {
         _animeSmallImg = img;
       });
     } catch (e) {
-      if (mounted) setState(() => _error = '动漫化失败：$e');
+      if (mounted) setState(() => _error = '$e');
     } finally {
       if (mounted) setState(() => _running = false);
     }
@@ -316,7 +327,10 @@ class _EditorScreenState extends State<EditorScreen> {
               AnimePanel(
                 styleIndex: _styleIndex,
                 onStyleChanged: (i) {
-                  setState(() => _styleIndex = i);
+                  setState(() {
+                    _styleIndex = i;
+                    _error = null;
+                  });
                   if (_hasAnime) _runAnime(); // 切风格自动重跑
                 },
                 hasResult: _hasAnime,
@@ -326,6 +340,15 @@ class _EditorScreenState extends State<EditorScreen> {
                 animeStrength: _animeStrength,
                 onStrengthChanged: (v) => setState(() => _animeStrength = v),
                 error: _error,
+                quality: _quality,
+                onQualityChanged: (q) {
+                  setState(() {
+                    _quality = q;
+                    _error = null;
+                  });
+                  if (_hasAnime) _runAnime(); // 切画质自动重跑
+                },
+                timeInfo: _timeInfo,
               )
             else
               FilmPanel(

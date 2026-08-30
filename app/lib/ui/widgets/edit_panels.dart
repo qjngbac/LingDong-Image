@@ -14,6 +14,9 @@ class AnimePanel extends StatelessWidget {
   final double animeStrength;
   final ValueChanged<double> onStrengthChanged;
   final String? error;
+  final int quality;
+  final ValueChanged<int> onQualityChanged;
+  final String? timeInfo;
 
   const AnimePanel({
     super.key,
@@ -26,10 +29,14 @@ class AnimePanel extends StatelessWidget {
     required this.animeStrength,
     required this.onStrengthChanged,
     required this.error,
+    required this.quality,
+    required this.onQualityChanged,
+    required this.timeInfo,
   });
 
   @override
   Widget build(BuildContext context) {
+    final style = kAnimeStyles[styleIndex];
     return Column(
       children: [
         SizedBox(
@@ -61,7 +68,7 @@ class AnimePanel extends StatelessWidget {
                     ? '生成中…'
                     : hasResult
                         ? '重新生成'
-                        : '生成${kAnimeStyles[styleIndex].label}风'),
+                        : '生成${style.label}风'),
                 onPressed: running ? null : onRun,
               ),
             ),
@@ -84,6 +91,31 @@ class AnimePanel extends StatelessWidget {
                   onChanged: onStrengthChanged,
                 ),
               ),
+            ],
+          ),
+        if (style.supportsQuality)
+          Row(
+            children: [
+              const Text('画质'),
+              const SizedBox(width: 8),
+              SegmentedButton<int>(
+                segments: const [
+                  ButtonSegment(value: kQualityFast, label: Text('快速')),
+                  ButtonSegment(value: kQualityHd, label: Text('高清')),
+                ],
+                selected: {quality},
+                onSelectionChanged: running
+                    ? null
+                    : (s) {
+                        if (s.first != quality) onQualityChanged(s.first);
+                      },
+              ),
+              if (timeInfo != null)
+                Expanded(
+                  child: Text(timeInfo!,
+                      textAlign: TextAlign.end,
+                      style: Theme.of(context).textTheme.bodySmall),
+                ),
             ],
           ),
         if (error != null)

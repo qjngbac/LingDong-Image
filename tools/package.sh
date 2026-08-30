@@ -14,7 +14,6 @@ flutter build apk --release --split-per-abi
 
 ROOT="$HERE/.."
 cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk "$ROOT/灵动图片_v${VER}_arm64.apk"
-cp build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk "$ROOT/灵动图片_v${VER}_arm32.apk"
 
 echo "== 完成 =="
-ls -lh "$ROOT"/灵动图片_v${VER}_*.apk
+ls -lh "$ROOT"/灵动图片_v${VER}_arm64.apk

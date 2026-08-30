@@ -52,10 +52,10 @@ def inspect_pb(pb_path):
 
 
 def to_tflite(pb_path, out_path, in_name, out_name):
-    # TF 2.21: from_frozen_graph 在 compat.v1 的 TFLiteConverter 上
+    # 不传 input_shapes：冻结图本身是动态尺寸 (1,None,None,3)，
+    # 转出的 TFLite 可在手机上按 256/512 切换（resizeInputTensor）
     converter = tf1.lite.TFLiteConverter.from_frozen_graph(
-        pb_path, input_arrays=[in_name], output_arrays=[out_name],
-        input_shapes=INPUT_SHAPE)
+        pb_path, input_arrays=[in_name], output_arrays=[out_name])
     # float16 量化：体积减半，CPU/GPU 均可用（必须先开 DEFAULT 优化）
     converter.optimizations = [tf.lite.Optimize.DEFAULT]
     converter.target_spec.supported_types = [tf.float16]
