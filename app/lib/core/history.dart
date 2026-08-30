@@ -42,4 +42,17 @@ class HistoryStore {
     }
     file.writeAsStringSync(jsonEncode(entries));
   }
+
+  /// 以目录实际存在的文件为准重建索引（删除文件后调用）。
+  static Future<void> rebuildFromDir() async {
+    final d = await dir();
+    final files = d
+        .listSync()
+        .whereType<File>()
+        .where((f) => f.path.endsWith('.jpg') || f.path.endsWith('.png'))
+        .map((f) => f.path)
+        .toList()
+      ..sort((a, b) => b.compareTo(a));
+    _indexFile(d).writeAsStringSync(jsonEncode(files.take(_maxEntries)));
+  }
 }

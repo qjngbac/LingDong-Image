@@ -15,35 +15,44 @@ Rect fittedRect(Size canvas, Size image) {
 Paint? filmPaintOrNull({
   required ui.FragmentProgram? program,
   required ui.Image image,
+  ui.Image? anime,
   required Rect dst,
   required FilmPreset preset,
   required double strength,
+  double animeStrength = 0.0,
 }) {
-  if (program == null || preset.isNone || strength <= 0) return null;
+  if (program == null) return null;
+  if (preset.isNone && animeStrength <= 0) return null;
   return Paint()
     ..shader = buildFilmShader(
       program,
       image: image,
+      anime: anime,
       dstSize: dst.size,
       dstOffset: dst.topLeft,
       preset: preset,
-      strength: strength,
+      strength: preset.isNone ? 0.0 : strength,
+      animeStrength: animeStrength,
     );
 }
 
-/// 单视图：底图（原图或动漫结果）+ 胶片滤镜实时渲染。
+/// 单视图：原图 + 动漫结果（GPU 混合/放大）+ 胶片效果，全部走 shader。
 class FilmView extends StatelessWidget {
   final ui.FragmentProgram? program;
   final ui.Image image;
+  final ui.Image? anime;
   final FilmPreset preset;
   final double strength;
+  final double animeStrength;
 
   const FilmView({
     super.key,
     required this.program,
     required this.image,
+    this.anime,
     required this.preset,
     required this.strength,
+    required this.animeStrength,
   });
 
   @override
@@ -53,8 +62,10 @@ class FilmView extends StatelessWidget {
       painter: _FilmPainter(
         program: program,
         image: image,
+        anime: anime,
         preset: preset,
         strength: strength,
+        animeStrength: animeStrength,
       ),
     );
   }
@@ -63,14 +74,18 @@ class FilmView extends StatelessWidget {
 class _FilmPainter extends CustomPainter {
   final ui.FragmentProgram? program;
   final ui.Image image;
+  final ui.Image? anime;
   final FilmPreset preset;
   final double strength;
+  final double animeStrength;
 
   _FilmPainter({
     required this.program,
     required this.image,
+    this.anime,
     required this.preset,
     required this.strength,
+    required this.animeStrength,
   });
 
   @override
@@ -79,9 +94,11 @@ class _FilmPainter extends CustomPainter {
     final shaderPaint = filmPaintOrNull(
       program: program,
       image: image,
+      anime: anime,
       dst: dst,
       preset: preset,
       strength: strength,
+      animeStrength: animeStrength,
     );
     if (shaderPaint != null) {
       canvas.drawRect(dst, shaderPaint);
@@ -95,8 +112,10 @@ class _FilmPainter extends CustomPainter {
   @override
   bool shouldRepaint(_FilmPainter old) =>
       old.image != image ||
+      old.anime != anime ||
       old.preset != preset ||
       old.strength != strength ||
+      old.animeStrength != animeStrength ||
       old.program != program;
 }
 
@@ -105,8 +124,10 @@ class CompareView extends StatelessWidget {
   final ui.FragmentProgram? program;
   final ui.Image before;
   final ui.Image after;
+  final ui.Image? anime;
   final FilmPreset preset;
   final double strength;
+  final double animeStrength;
   final double split; // 0..1
   final ValueChanged<double> onSplitChanged;
 
@@ -115,8 +136,10 @@ class CompareView extends StatelessWidget {
     required this.program,
     required this.before,
     required this.after,
+    this.anime,
     required this.preset,
     required this.strength,
+    required this.animeStrength,
     required this.split,
     required this.onSplitChanged,
   });
@@ -135,8 +158,10 @@ class CompareView extends StatelessWidget {
           program: program,
           before: before,
           after: after,
+          anime: anime,
           preset: preset,
           strength: strength,
+          animeStrength: animeStrength,
           split: split,
         ),
       ),
@@ -148,16 +173,20 @@ class _ComparePainter extends CustomPainter {
   final ui.FragmentProgram? program;
   final ui.Image before;
   final ui.Image after;
+  final ui.Image? anime;
   final FilmPreset preset;
   final double strength;
+  final double animeStrength;
   final double split;
 
   _ComparePainter({
     required this.program,
     required this.before,
     required this.after,
+    this.anime,
     required this.preset,
     required this.strength,
+    required this.animeStrength,
     required this.split,
   });
 
@@ -171,31 +200,31 @@ class _ComparePainter extends CustomPainter {
 
     final splitX = dst.left + dst.width * split;
 
-    void drawSide(bool left) {
-      canvas.save();
-      canvas.clipRect(
-          left ? Offset.zero & Size(splitX, size.height) : Offset(splitX, 0) & Size(size.width - splitX, size.height));
-      final shaderPaint = filmPaintOrNull(
-        program: program,
-        image: after,
-        dst: dst,
-        preset: preset,
-        strength: strength,
-      );
-      if (shaderPaint != null) {
-        canvas.drawRect(dst, shaderPaint);
-      } else {
-        canvas.drawImageRect(after, srcAfter, dst, Paint());
-      }
-      canvas.restore();
-    }
-
+    // 左侧：纯原图
     canvas.save();
     canvas.clipRect(Offset.zero & Size(splitX, size.height));
     canvas.drawImageRect(before, srcBefore, dst, Paint());
     canvas.restore();
 
-    drawSide(false);
+    // 右侧：当前效果（shader）
+    canvas.save();
+    canvas.clipRect(
+        Offset(splitX, 0) & Size(size.width - splitX, size.height));
+    final shaderPaint = filmPaintOrNull(
+      program: program,
+      image: after,
+      anime: anime,
+      dst: dst,
+      preset: preset,
+      strength: strength,
+      animeStrength: animeStrength,
+    );
+    if (shaderPaint != null) {
+      canvas.drawRect(dst, shaderPaint);
+    } else {
+      canvas.drawImageRect(after, srcAfter, dst, Paint());
+    }
+    canvas.restore();
 
     // 分割线与手柄
     canvas.drawLine(
@@ -224,13 +253,11 @@ class _ComparePainter extends CustomPainter {
   @override
   bool shouldRepaint(_ComparePainter old) =>
       old.split != split ||
-      old.imageChanged(before, after) ||
+      old.before != before ||
+      old.after != after ||
+      old.anime != anime ||
       old.preset != preset ||
       old.strength != strength ||
+      old.animeStrength != animeStrength ||
       old.program != program;
-}
-
-extension on _ComparePainter {
-  bool imageChanged(ui.Image before, ui.Image after) =>
-      this.before != before || this.after != after;
 }

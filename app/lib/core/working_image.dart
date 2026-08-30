@@ -18,8 +18,15 @@ class WorkingImage {
   });
 
   /// 从文件解码，长边超过 [maxSide] 时等比降采样（控制内存与推理耗时）。
+  /// 优先走系统原生解码器（省内存且自动处理 EXIF 方向），失败再用纯 Dart 解码。
   static Future<WorkingImage> fromFile(String path, {int maxSide = 1600}) async {
     final bytes = await File(path).readAsBytes();
+    try {
+      final native = await _decodeNative(bytes, maxSide);
+      if (native != null) return native;
+    } catch (_) {
+      // 落到下方兜底
+    }
     var image = img.decodeImage(bytes);
     if (image == null) {
       throw const FormatException('无法解码该图片文件');
@@ -38,6 +45,43 @@ class WorkingImage {
       width: image.width,
       height: image.height,
     );
+  }
+
+  /// 用 Flutter 原生 codec 解码（EXIF 方向已处理）。
+  static Future<WorkingImage?> _decodeNative(
+    Uint8List bytes,
+    int maxSide,
+  ) async {
+    final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
+    final descriptor = await ui.ImageDescriptor.encoded(buffer);
+    final iw = descriptor.width;
+    final ih = descriptor.height;
+    int tw = iw, th = ih;
+    if (math.max(iw, ih) > maxSide) {
+      final scale = maxSide / math.max(iw, ih);
+      tw = (iw * scale).round();
+      th = (ih * scale).round();
+    }
+    final codec = await descriptor.instantiateCodec(
+        targetWidth: tw, targetHeight: th);
+    final frame = await codec.getNextFrame();
+    final data = await frame.image
+        .toByteData(format: ui.ImageByteFormat.rawRgba);
+    frame.image.dispose();
+    if (data == null) return null;
+    final rgba = data.buffer.asUint8List();
+    return WorkingImage(rgb: rgbaToRgb(rgba), width: tw, height: th);
+  }
+
+  /// RGBA8888 → RGB888。
+  static Uint8List rgbaToRgb(Uint8List rgba) {
+    final out = Uint8List(rgba.length ~/ 4 * 3);
+    for (var i = 0, j = 0; i < out.length; i += 3, j += 4) {
+      out[i] = rgba[j];
+      out[i + 1] = rgba[j + 1];
+      out[i + 2] = rgba[j + 2];
+    }
+    return out;
   }
 
   Uint8List get rgba {

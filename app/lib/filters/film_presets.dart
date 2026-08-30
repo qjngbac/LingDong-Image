@@ -2,9 +2,10 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 
-/// 胶片滤镜预设，参数喂给 shaders/film.frag。
+/// 胶片/艺术效果预设，参数喂给 shaders/film.frag。
 class FilmPreset {
   final String name;
+  final int mode; // 0=常规胶片 1=素描线稿 2=水彩
   final List<double> colorMul;
   final List<double> colorAdd;
   final double gamma;
@@ -15,6 +16,7 @@ class FilmPreset {
 
   const FilmPreset({
     required this.name,
+    this.mode = 0,
     this.colorMul = const [1, 1, 1],
     this.colorAdd = const [0, 0, 0],
     this.gamma = 1.0,
@@ -78,21 +80,36 @@ const kFilmPresets = <FilmPreset>[
     vignette: 0.50,
     sat: 0.90,
   ),
+  FilmPreset(
+    name: '素描线稿',
+    mode: 1,
+    grain: 0.02,
+  ),
+  FilmPreset(
+    name: '水彩',
+    mode: 2,
+    colorMul: [1.02, 1.00, 1.00],
+    sat: 1.12,
+    fade: 0.02,
+    vignette: 0.20,
+  ),
 ];
 
 /// shaders/film.frag 中 uniform float 的槽位（按声明顺序）。
 abstract final class FilmShaderSlots {
   static const size = 0; // vec2 → 0,1
   static const offset = 2; // vec2 → 2,3
-  static const strength = 4;
-  static const colorMul = 5; // vec3 → 5,6,7
-  static const colorAdd = 8; // vec3 → 8,9,10
-  static const gamma = 11;
-  static const fade = 12;
-  static const grain = 13;
-  static const vignette = 14;
-  static const sat = 15;
-  static const seed = 16;
+  static const animeStrength = 4;
+  static const mode = 5;
+  static const strength = 6;
+  static const colorMul = 7; // vec3 → 7,8,9
+  static const colorAdd = 10; // vec3 → 10,11,12
+  static const gamma = 13;
+  static const fade = 14;
+  static const grain = 15;
+  static const vignette = 16;
+  static const sat = 17;
+  static const seed = 18;
 }
 
 /// 全局加载一次 fragment program。
@@ -104,10 +121,12 @@ class FilmShaderHost {
 ui.FragmentShader buildFilmShader(
   ui.FragmentProgram program, {
   required ui.Image image,
+  ui.Image? anime,
   required Size dstSize,
   required Offset dstOffset,
   required FilmPreset preset,
   required double strength,
+  double animeStrength = 0.0,
   double seed = 7.0,
 }) {
   final shader = program.fragmentShader();
@@ -116,6 +135,8 @@ ui.FragmentShader buildFilmShader(
     ..setFloat(FilmShaderSlots.size + 1, dstSize.height)
     ..setFloat(FilmShaderSlots.offset, dstOffset.dx)
     ..setFloat(FilmShaderSlots.offset + 1, dstOffset.dy)
+    ..setFloat(FilmShaderSlots.animeStrength, animeStrength)
+    ..setFloat(FilmShaderSlots.mode, preset.mode.toDouble())
     ..setFloat(FilmShaderSlots.strength, strength)
     ..setFloat(FilmShaderSlots.colorMul, preset.colorMul[0])
     ..setFloat(FilmShaderSlots.colorMul + 1, preset.colorMul[1])
@@ -129,6 +150,7 @@ ui.FragmentShader buildFilmShader(
     ..setFloat(FilmShaderSlots.vignette, preset.vignette)
     ..setFloat(FilmShaderSlots.sat, preset.sat)
     ..setFloat(FilmShaderSlots.seed, seed)
-    ..setImageSampler(0, image);
+    ..setImageSampler(0, image)
+    ..setImageSampler(1, anime ?? image);
   return shader;
 }

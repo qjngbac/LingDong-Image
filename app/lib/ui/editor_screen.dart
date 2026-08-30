@@ -1,14 +1,16 @@
 import 'dart:io';
-import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:gal/gal.dart';
+import 'package:share_plus/share_plus.dart';
 
 import '../core/anime_engine.dart';
 import '../core/history.dart';
+import '../core/render.dart';
 import '../core/working_image.dart';
 import '../filters/film_presets.dart';
+import 'widgets/edit_panels.dart';
 import 'widgets/film_views.dart';
 
 class EditorScreen extends StatefulWidget {
@@ -29,11 +31,11 @@ class _EditorScreenState extends State<EditorScreen> {
   ui.Image? _originalImg;
   ui.FragmentProgram? _program;
 
-  WorkingImage? _stylizedRaw; // 模型原始输出（未混合）
-  WorkingImage? _animeResult; // 按强度混合后的结果
-  ui.Image? _animeResultImg;
+  ui.Image? _animeSmallImg; // 模型原生分辨率结果（GPU 上混合/放大）
 
   bool _running = false;
+  bool _peekOriginal = false; // 长按临时看原图
+  bool _saving = false;
   String? _error;
   double _animeStrength = 0.8;
   int _styleIndex = 0;
@@ -54,6 +56,13 @@ class _EditorScreenState extends State<EditorScreen> {
     });
   }
 
+  @override
+  void dispose() {
+    _originalImg?.dispose();
+    _animeSmallImg?.dispose();
+    super.dispose();
+  }
+
   Future<void> _loadImage() async {
     try {
       final wi = await WorkingImage.fromFile(widget.imagePath);
@@ -69,9 +78,9 @@ class _EditorScreenState extends State<EditorScreen> {
     }
   }
 
-  WorkingImage get _base => _animeResult ?? _original!;
-  ui.Image get _baseImg => _animeResultImg ?? _originalImg!;
+  bool get _hasAnime => _animeSmallImg != null;
   FilmPreset get _preset => kFilmPresets[_presetIndex];
+  bool get _filmActive => !_preset.isNone && _filmStrength > 0;
 
   Future<void> _runAnime() async {
     if (_original == null || _running) return;
@@ -80,13 +89,14 @@ class _EditorScreenState extends State<EditorScreen> {
       _error = null;
     });
     try {
-      final raw = await AnimeEngine.instance
+      final small = await AnimeEngine.instance
           .stylize(_original!, styleKey: kAnimeStyles[_styleIndex].key);
+      final img = await small.toUiImage();
       if (!mounted) return;
       setState(() {
-        _stylizedRaw = raw;
+        _animeSmallImg?.dispose();
+        _animeSmallImg = img;
       });
-      await _applyAnimeStrength();
     } catch (e) {
       if (mounted) setState(() => _error = '动漫化失败：$e');
     } finally {
@@ -94,93 +104,68 @@ class _EditorScreenState extends State<EditorScreen> {
     }
   }
 
-  /// 重新按强度混合（不重新推理）。
-  Future<void> _applyAnimeStrength() async {
-    final raw = _stylizedRaw;
-    if (raw == null) return;
-    final blended = WorkingImage.blend(_original!, raw, _animeStrength);
-    final img = await blended.toUiImage();
-    if (!mounted) return;
-    setState(() {
-      _animeResult = blended;
-      _animeResultImg = img;
-    });
-  }
-
   Future<void> _clearAnime() async {
     setState(() {
-      _stylizedRaw = null;
-      _animeResult = null;
-      _animeResultImg = null;
+      _animeSmallImg?.dispose();
+      _animeSmallImg = null;
     });
   }
 
-  /// 导出当前效果：动漫底图 + 胶片 shader 全分辨率渲染。
-  Future<Uint8List> _exportBytes() async {
-    final base = _base;
-    if (_preset.isNone || _filmStrength <= 0 || _program == null) {
-      return base.encodeJpeg();
+  Future<Uint8List> _exportBytes({bool png = false}) async {
+    final program = _program;
+    final original = _originalImg;
+    if (program == null || original == null) {
+      throw Exception('尚未就绪');
     }
-    final rendered = await _renderFilmToUiImage(base);
-    final data =
-        await rendered.toByteData(format: ui.ImageByteFormat.rawRgba);
-    rendered.dispose();
-    final rgba = data!.buffer.asUint8List();
-    final wi = WorkingImage(
-      rgb: _rgbaToRgb(rgba, base.width, base.height),
-      width: base.width,
-      height: base.height,
+    return FinalRenderer.render(
+      program: program,
+      original: original,
+      anime: _animeSmallImg,
+      width: _original!.width,
+      height: _original!.height,
+      preset: _preset,
+      animeStrength: _hasAnime ? _animeStrength : 0.0,
+      filmStrength: _filmActive ? _filmStrength : 0.0,
+      png: png,
     );
-    return wi.encodeJpeg();
-  }
-
-  Uint8List _rgbaToRgb(Uint8List rgba, int w, int h) {
-    final out = Uint8List(w * h * 3);
-    for (var i = 0, j = 0; i < out.length; i += 3, j += 4) {
-      out[i] = rgba[j];
-      out[i + 1] = rgba[j + 1];
-      out[i + 2] = rgba[j + 2];
-    }
-    return out;
-  }
-
-  Future<ui.Image> _renderFilmToUiImage(WorkingImage base) async {
-    final uiImg = await base.toUiImage();
-    final recorder = ui.PictureRecorder();
-    final canvas = ui.Canvas(recorder);
-    final size = ui.Size(base.width.toDouble(), base.height.toDouble());
-    canvas.drawRect(
-      ui.Offset.zero & size,
-      Paint()
-        ..shader = buildFilmShader(
-          _program!,
-          image: uiImg,
-          dstSize: size,
-          dstOffset: ui.Offset.zero,
-          preset: _preset,
-          strength: _filmStrength,
-        ),
-    );
-    final picture = recorder.endRecording();
-    final rendered = await picture.toImage(base.width, base.height);
-    uiImg.dispose();
-    picture.dispose();
-    return rendered;
   }
 
   Future<void> _save() async {
-    if (_original == null || _running) return;
+    if (_original == null || _running || _saving) return;
+    final format = await showModalBottomSheet<String>(
+      context: context,
+      builder: (context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.image),
+              title: const Text('保存为 JPEG（推荐，体积小）'),
+              onTap: () => Navigator.pop(context, 'jpeg'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.hide_image),
+              title: const Text('保存为 PNG（无损，体积大）'),
+              onTap: () => Navigator.pop(context, 'png'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (format == null || !mounted) return;
+    setState(() => _saving = true);
     try {
-      final bytes = await _exportBytes();
-      await Gal.putImageBytes(bytes, album: 'StyleTransfer');
-      final path = await HistoryStore.dir();
+      final bytes = await _exportBytes(png: format == 'png');
+      await Gal.putImageBytes(bytes, album: '灵动图片');
+      final dir = await HistoryStore.dir();
+      final ext = format == 'png' ? 'png' : 'jpg';
       final file =
-          File('${path.path}/styled_${DateTime.now().millisecondsSinceEpoch}.jpg');
+          File('${dir.path}/styled_${DateTime.now().millisecondsSinceEpoch}.$ext');
       await file.writeAsBytes(bytes);
       await HistoryStore.add(file.path);
       if (!mounted) return;
       ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('已保存到相册（StyleTransfer 相册）')));
+          .showSnackBar(const SnackBar(content: Text('已保存到相册（灵动图片相册）')));
     } on GalException catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context)
@@ -191,6 +176,28 @@ class _EditorScreenState extends State<EditorScreen> {
         ScaffoldMessenger.of(context)
             .showSnackBar(SnackBar(content: Text('保存失败：$e')));
       }
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  Future<void> _share() async {
+    if (_original == null || _running || _saving) return;
+    setState(() => _saving = true);
+    try {
+      final bytes = await _exportBytes();
+      final dir = await HistoryStore.dir();
+      final file =
+          File('${dir.path}/share_${DateTime.now().millisecondsSinceEpoch}.jpg');
+      await file.writeAsBytes(bytes);
+      await Share.shareXFiles([XFile(file.path)], text: '灵动图片');
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('分享失败：$e')));
+      }
+    } finally {
+      if (mounted) setState(() => _saving = false);
     }
   }
 
@@ -206,55 +213,76 @@ class _EditorScreenState extends State<EditorScreen> {
               icon: Icon(_compare ? Icons.compare : Icons.compare_arrows),
               onPressed: () => setState(() => _compare = !_compare),
             ),
+          if (_originalImg != null)
+            IconButton(
+              tooltip: '分享',
+              icon: const Icon(Icons.share_outlined),
+              onPressed: _saving ? null : _share,
+            ),
           IconButton(
             tooltip: '保存到相册',
             icon: const Icon(Icons.save_outlined),
-            onPressed: _original == null || _running ? null : _save,
+            onPressed: _original == null || _running || _saving ? null : _save,
           ),
         ],
       ),
       body: _originalImg == null
-          ? Center(
-              child: Text(_error ?? '加载中…'))
+          ? Center(child: Text(_error ?? '加载中…'))
           : Column(
               children: [
                 Expanded(
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      if (_compare)
-                        CompareView(
-                          program: _program,
-                          before: _originalImg!,
-                          after: _baseImg,
-                          preset: _preset,
-                          strength: _filmStrength,
-                          split: _split,
-                          onSplitChanged: (v) => setState(() => _split = v),
-                        )
-                      else
-                        FilmView(
-                          program: _program,
-                          image: _baseImg,
-                          preset: _preset,
-                          strength: _filmStrength,
-                        ),
-                      if (_running)
-                        const ColoredBox(
-                          color: Colors.black38,
-                          child: Center(
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                CircularProgressIndicator(),
-                                SizedBox(height: 12),
-                                Text('动漫化处理中…',
-                                    style: TextStyle(color: Colors.white)),
-                              ],
+                  child: Listener(
+                    onPointerDown: (_) {
+                      if (!_compare) setState(() => _peekOriginal = true);
+                    },
+                    onPointerUp: (_) => setState(() => _peekOriginal = false),
+                    onPointerCancel: (_) => setState(() => _peekOriginal = false),
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        if (_peekOriginal)
+                          RawImage(
+                            image: _originalImg,
+                            fit: BoxFit.contain,
+                          )
+                        else if (_compare)
+                          CompareView(
+                            program: _program,
+                            before: _originalImg!,
+                            after: _originalImg!,
+                            anime: _animeSmallImg,
+                            preset: _preset,
+                            strength: _filmStrength,
+                            animeStrength: _hasAnime ? _animeStrength : 0.0,
+                            split: _split,
+                            onSplitChanged: (v) => setState(() => _split = v),
+                          )
+                        else
+                          FilmView(
+                            program: _program,
+                            image: _originalImg!,
+                            anime: _animeSmallImg,
+                            preset: _preset,
+                            strength: _filmStrength,
+                            animeStrength: _hasAnime ? _animeStrength : 0.0,
+                          ),
+                        if (_running || _saving)
+                          const ColoredBox(
+                            color: Colors.black38,
+                            child: Center(
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  CircularProgressIndicator(),
+                                  SizedBox(height: 12),
+                                  Text('处理中…',
+                                      style: TextStyle(color: Colors.white)),
+                                ],
+                              ),
                             ),
                           ),
-                        ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
                 _controlPanel(),
@@ -278,128 +306,37 @@ class _EditorScreenState extends State<EditorScreen> {
             SegmentedButton<int>(
               segments: const [
                 ButtonSegment(value: 0, label: Text('动漫化'), icon: Icon(Icons.auto_awesome)),
-                ButtonSegment(value: 1, label: Text('胶片'), icon: Icon(Icons.filter_b_and_w)),
+                ButtonSegment(value: 1, label: Text('效果'), icon: Icon(Icons.filter_b_and_w)),
               ],
               selected: {_tab},
               onSelectionChanged: (s) => setState(() => _tab = s.first),
             ),
             const SizedBox(height: 8),
-            if (_tab == 0) _animeControls() else _filmControls(),
+            if (_tab == 0)
+              AnimePanel(
+                styleIndex: _styleIndex,
+                onStyleChanged: (i) {
+                  setState(() => _styleIndex = i);
+                  if (_hasAnime) _runAnime(); // 切风格自动重跑
+                },
+                hasResult: _hasAnime,
+                running: _running,
+                onRun: _runAnime,
+                onClear: _clearAnime,
+                animeStrength: _animeStrength,
+                onStrengthChanged: (v) => setState(() => _animeStrength = v),
+                error: _error,
+              )
+            else
+              FilmPanel(
+                presetIndex: _presetIndex,
+                onPresetChanged: (i) => setState(() => _presetIndex = i),
+                filmStrength: _filmStrength,
+                onStrengthChanged: (v) => setState(() => _filmStrength = v),
+              ),
           ],
         ),
       ),
-    );
-  }
-
-  Widget _animeControls() {
-    final hasResult = _stylizedRaw != null;
-    return Column(
-      children: [
-        SizedBox(
-          height: 40,
-          child: ListView.separated(
-            scrollDirection: Axis.horizontal,
-            itemCount: kAnimeStyles.length,
-            separatorBuilder: (_, _) => const SizedBox(width: 8),
-            itemBuilder: (context, i) {
-              final selected = i == _styleIndex;
-              return ChoiceChip(
-                label: Text(kAnimeStyles[i].label),
-                selected: selected,
-                onSelected: (_) {
-                  if (_running || i == _styleIndex) return;
-                  setState(() => _styleIndex = i);
-                  // 已有结果时切换风格自动重跑
-                  if (_stylizedRaw != null) _runAnime();
-                },
-              );
-            },
-          ),
-        ),
-        const SizedBox(height: 6),
-        Row(
-          children: [
-            Expanded(
-              child: FilledButton.icon(
-                icon: Icon(hasResult ? Icons.refresh : Icons.auto_awesome),
-                label: Text(_running
-                    ? '生成中…'
-                    : hasResult
-                        ? '重新生成'
-                        : '生成${kAnimeStyles[_styleIndex].label}风'),
-                onPressed: _running ? null : _runAnime,
-              ),
-            ),
-            if (hasResult)
-              IconButton(
-                tooltip: '移除动漫效果',
-                icon: const Icon(Icons.undo),
-                onPressed: _running ? null : _clearAnime,
-              ),
-          ],
-        ),
-        if (hasResult)
-          Row(
-            children: [
-              const Text('强度'),
-              Expanded(
-                child: Slider(
-                  value: _animeStrength,
-                  divisions: 20,
-                  label: '${(_animeStrength * 100).round()}%',
-                  onChanged: (v) {
-                    _animeStrength = v;
-                    _applyAnimeStrength();
-                  },
-                ),
-              ),
-            ],
-          ),
-        if (_error != null)
-          Text(_error!,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                  color: Theme.of(context).colorScheme.error, fontSize: 12)),
-      ],
-    );
-  }
-
-  Widget _filmControls() {
-    return Column(
-      children: [
-        SizedBox(
-          height: 40,
-          child: ListView.separated(
-            scrollDirection: Axis.horizontal,
-            itemCount: kFilmPresets.length,
-            separatorBuilder: (_, _) => const SizedBox(width: 8),
-            itemBuilder: (context, i) {
-              final selected = i == _presetIndex;
-              return ChoiceChip(
-                label: Text(kFilmPresets[i].name),
-                selected: selected,
-                onSelected: (_) => setState(() => _presetIndex = i),
-              );
-            },
-          ),
-        ),
-        Row(
-          children: [
-            const Text('强度'),
-            Expanded(
-              child: Slider(
-                value: _filmStrength,
-                divisions: 20,
-                label: '${(_filmStrength * 100).round()}%',
-                onChanged: _preset.isNone
-                    ? null
-                    : (v) => setState(() => _filmStrength = v),
-              ),
-            ),
-          ],
-        ),
-      ],
     );
   }
 }

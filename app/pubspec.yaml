@@ -2,7 +2,7 @@ name: style_transfer
 description: "本地离线的图片风格转换 App：动漫化 + 复古胶片滤镜。"
 publish_to: 'none'
 
-version: 1.1.0+2
+version: 1.2.0+3
 
 environment:
   sdk: ^3.12.2
@@ -16,6 +16,7 @@ dependencies:
   gal: ^2.3.1
   image: ^4.5.3
   path_provider: ^2.1.4
+  share_plus: ^10.1.4
 
 dev_dependencies:
   flutter_test:

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:tflite_flutter/tflite_flutter.dart';
@@ -28,6 +29,7 @@ class _LoadedModel {
   final int h;
   final int w;
   final bool nchw;
+  final String backend; // gpu / xnnpack-cpu
 
   _LoadedModel({
     required this.interpreter,
@@ -35,15 +37,21 @@ class _LoadedModel {
     required this.h,
     required this.w,
     required this.nchw,
+    required this.backend,
   });
 }
 
 /// AnimeGANv2 系列端侧推理引擎，支持多风格模型按需加载。
 ///
+/// 提速策略（按顺序尝试，加载后跑随机输入做输出有效性校验）：
+/// 1. GPU delegate（部分芯片会输出全黑/异常，校验不过自动回退）
+/// 2. XNNPACK delegate + 4 线程 CPU
+///
 /// 模型事实（test/convert_styles.py、test/verify_styles.py 已实测）：
-/// float32、[-1,1]；anime_gan_v2 为 NCHW [1,3,512,512]，
+/// float16 权重、[-1,1]；anime_gan_v2 为 NCHW [1,3,512,512]，
 /// hayao/shinkai/paprika 为 NHWC [1,512,512,3]。加载时按张量实际
-/// shape 自适应。
+/// shape 自适应。stylize 返回模型原生分辨率的小图，放大与混合由
+/// GPU shader 完成。
 class AnimeEngine {
   AnimeEngine._();
   static final AnimeEngine instance = AnimeEngine._();
@@ -52,6 +60,8 @@ class AnimeEngine {
   final Map<String, _LoadedModel> _cache = <String, _LoadedModel>{};
   final Map<String, Future<_LoadedModel>> _loading =
       <String, Future<_LoadedModel>>{};
+
+  String? lastBackend; // 最近一次实际使用的后端（调试用）
 
   bool get isReady => _cache.isNotEmpty;
 
@@ -65,44 +75,103 @@ class AnimeEngine {
   }
 
   Future<_LoadedModel> _load(String key) async {
-    try {
-      final style = kAnimeStyles.firstWhere((s) => s.key == key);
-      final interpreter = await Interpreter.fromAsset(style.asset);
-      final shape = interpreter.getInputTensor(0).shape;
-      int c, h, w;
-      bool nchw;
-      if (shape.length == 4 && shape[1] == 3) {
-        c = shape[1];
-        h = shape[2];
-        w = shape[3];
-        nchw = true;
-      } else if (shape.length == 4 && shape[3] == 3) {
-        c = shape[3];
-        h = shape[1];
-        w = shape[2];
-        nchw = false;
-      } else {
-        throw StateError('不支持的模型输入布局: $shape');
+    final style = kAnimeStyles.firstWhere((s) => s.key == key);
+    Object? lastError;
+    for (final backend in ['gpu', 'xnnpack-cpu']) {
+      try {
+        final model = await _buildWithBackend(style, backend);
+        final ok = await _sanityCheck(model);
+        if (ok) {
+          _cache[key] = model;
+          _evict();
+          lastBackend = model.backend;
+          return model;
+        }
+        model.interpreter.close();
+      } catch (e) {
+        lastError = e;
       }
-      final iso =
-          await IsolateInterpreter.create(address: interpreter.address);
-      final model = _LoadedModel(
-          interpreter: iso, c: c, h: h, w: w, nchw: nchw);
-      // 简单 LRU：最多保留 _maxCached 个模型
-      while (_cache.length >= _maxCached) {
-        _cache.remove(_cache.keys.first)?.interpreter.close();
-      }
-      _cache[key] = model;
-      return model;
-    } catch (e) {
-      _loading.remove(key); // 允许重试
-      rethrow;
-    } finally {
-      _loading.remove(key);
+    }
+    _loading.remove(key);
+    throw Exception('模型加载失败($key): $lastError');
+  }
+
+  void _evict() {
+    while (_cache.length >= _maxCached) {
+      final oldest = _cache.remove(_cache.keys.first);
+      if (oldest != null) oldest.interpreter.close();
     }
   }
 
-  /// 对整图做风格化，返回与原图同尺寸的原始输出（未做强度混合）。
+  Future<_LoadedModel> _buildWithBackend(AnimeStyle style, String backend) async {
+    final options = InterpreterOptions();
+    if (backend == 'gpu') {
+      options.addDelegate(GpuDelegateV2());
+    } else {
+      options
+        ..threads = 4
+        ..addDelegate(XNNPackDelegate());
+    }
+    final interpreter = await Interpreter.fromAsset(style.asset, options: options);
+    final shape = interpreter.getInputTensor(0).shape;
+    int c, h, w;
+    bool nchw;
+    if (shape.length == 4 && shape[1] == 3) {
+      c = shape[1];
+      h = shape[2];
+      w = shape[3];
+      nchw = true;
+    } else if (shape.length == 4 && shape[3] == 3) {
+      c = shape[3];
+      h = shape[1];
+      w = shape[2];
+      nchw = false;
+    } else {
+      interpreter.close();
+      throw StateError('不支持的模型输入布局: $shape');
+    }
+    final iso = await IsolateInterpreter.create(address: interpreter.address);
+    return _LoadedModel(
+      interpreter: iso,
+      c: c,
+      h: h,
+      w: w,
+      nchw: nchw,
+      backend: backend,
+    );
+  }
+
+  /// 随机输入跑一遍：GPU 在个别芯片上会静默输出全黑/常数，
+  /// 这里用输出方差做有效性校验，不达标则回退下一后端。
+  Future<bool> _sanityCheck(_LoadedModel model) async {
+    try {
+      final n = model.w * model.h;
+      final rng = math.Random(42);
+      final input = Float32List(model.c * n);
+      for (var i = 0; i < input.length; i++) {
+        input[i] = rng.nextDouble() * 2.0 - 1.0;
+      }
+      final output = Float32List(model.c * n);
+      final outputNested = output.reshape([1, model.c, model.h, model.w]);
+      await model.interpreter.run(
+          input.reshape([1, model.c, model.h, model.w]), outputNested);
+      final out = outputNested.flatten<double>();
+      double sum = 0, sum2 = 0;
+      for (final v in out) {
+        if (v.isNaN || v.isInfinite) return false;
+        sum += v;
+        sum2 += v * v;
+      }
+      final mean = sum / out.length;
+      final std = math.sqrt(sum2 / out.length - mean * mean);
+      return std > 0.01;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 对整图做风格化，返回模型原生分辨率（约 512）的结果小图。
+  /// 放大与强度混合由 GPU shader 完成，这里不做缩放。
   Future<WorkingImage> stylize(
     WorkingImage src, {
     required String styleKey,
@@ -152,8 +221,7 @@ class AnimeEngine {
       smallOut[i * 3 + 2] = ((b + 1.0) * 127.5).round().clamp(0, 255);
     }
 
-    final up = WorkingImage.resizeRgbBilinear(
-        smallOut, model.w, model.h, src.width, src.height);
-    return WorkingImage(rgb: up, width: src.width, height: src.height);
+    return WorkingImage(
+        rgb: smallOut, width: model.w, height: model.h);
   }
 }
