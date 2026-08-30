@@ -2,7 +2,7 @@ name: style_transfer
 description: "本地离线的图片风格转换 App：动漫化 + 复古胶片滤镜。"
 publish_to: 'none'
 
-version: 1.4.7+15
+version: 1.4.8+16
 
 environment:
   sdk: ^3.12.2

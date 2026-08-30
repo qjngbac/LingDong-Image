@@ -11,3 +11,9 @@ app/android/build/
 .dart_tool/
 app/.dart_tool/
 *.apk
+docs/
+*.apk
+assets/icon_master.png
+test/out_*.png
+test/sample.jpg
+test/emulator.log

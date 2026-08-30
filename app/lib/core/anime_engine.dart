@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:tflite_flutter/tflite_flutter.dart';
 
+import 'style_inference_support.dart';
 import 'working_image.dart';
 
 /// 动漫化风格选项。
@@ -269,6 +270,13 @@ class _StyleIsolate {
       }
 
       final port = ReceivePort();
+      final responder = StyleInferenceResponder();
+      final tensorShape = styleTensorShape(
+        nchw: nchw,
+        channels: c,
+        height: h,
+        width: w,
+      );
       mainPort.send({
         'port': port.sendPort,
         'c': c,
@@ -278,8 +286,8 @@ class _StyleIsolate {
       });
 
       port.listen((raw) {
-        // 主线程发来的第一条消息是 respPort 握手，不是请求——忽略非请求消息，
-        // 否则这里的类型转换会抛异常炸掉监听器，之后所有请求永远无响应
+        // 第一条消息用于保存主 isolate 的响应端口，后续结果必须发往该端口。
+        if (responder.acceptHandshake(raw)) return;
         if (raw is! _StyleRequest) return;
         final req = raw;
         final n = w * h;
@@ -299,10 +307,8 @@ class _StyleIsolate {
               floats[i * 3 + 2] = b;
             }
           }
-          final outputNested =
-              Float32List(c * n).reshape([1, c, h, w]);
-          interpreter
-              .run(floats.reshape([1, c, h, w]), outputNested);
+          final outputNested = Float32List(c * n).reshape(tensorShape);
+          interpreter.run(floats.reshape(tensorShape), outputNested);
           final outFlat = outputNested.flatten<double>();
 
           final smallOut = Uint8List(n * 3);
@@ -321,9 +327,9 @@ class _StyleIsolate {
             smallOut[i * 3 + 1] = ((g + 1.0) * 127.5).round().clamp(0, 255);
             smallOut[i * 3 + 2] = ((b + 1.0) * 127.5).round().clamp(0, 255);
           }
-          port.sendPort.send({'id': req.id, 'small': smallOut});
+          responder.send({'id': req.id, 'small': smallOut});
         } catch (e) {
-          port.sendPort.send({'id': req.id, 'error': e.toString()});
+          responder.send({'id': req.id, 'error': e.toString()});
         }
       });
     } catch (e) {
@@ -381,8 +387,8 @@ class AnimeEngine {
         lastBackend = 'XNNPACK-CPU×4';
         return model;
       }
-      // 风格模型：普通 CPU 优先——XNNPack 在该机型上会无限挂起 invoke（实机记录，
-      // 官方 AnimeGANv2 图 + XNNPack = 死锁）；XNNPack 一旦失败过就永久只用 CPU
+      // 风格模型保持普通 CPU 优先；历史超时受通信与张量布局 bug 污染，
+      // 修复并完成真机复验前不再据此判断 XNNPack 兼容性。
       Object? lastError;
       final candidates =
           _xnnFailed.contains(key) ? [false] : [false, true];
