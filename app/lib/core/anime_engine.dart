@@ -5,72 +5,118 @@ import 'package:tflite_flutter/tflite_flutter.dart';
 
 import 'working_image.dart';
 
-/// AnimeGANv2 端侧推理引擎。
+/// 动漫化风格选项（key 对应引擎内部缓存）。
+class AnimeStyle {
+  final String key;
+  final String asset;
+  final String label;
+
+  const AnimeStyle(this.key, this.asset, this.label);
+}
+
+const kAnimeStyles = <AnimeStyle>[
+  // 前三个适合风景/静物，最后一个人像效果最佳
+  AnimeStyle('hayao', 'assets/models/anime_hayao.tflite', '宫崎骏'),
+  AnimeStyle('shinkai', 'assets/models/anime_shinkai.tflite', '新海诚'),
+  AnimeStyle('paprika', 'assets/models/anime_paprika.tflite', '油画浓彩'),
+  AnimeStyle('portrait', 'assets/models/anime_gan_v2.tflite', '人像动漫'),
+];
+
+class _LoadedModel {
+  final IsolateInterpreter interpreter;
+  final int c;
+  final int h;
+  final int w;
+  final bool nchw;
+
+  _LoadedModel({
+    required this.interpreter,
+    required this.c,
+    required this.h,
+    required this.w,
+    required this.nchw,
+  });
+}
+
+/// AnimeGANv2 系列端侧推理引擎，支持多风格模型按需加载。
 ///
-/// 模型已在 PC 上实测（test/verify_model.py）：float32，
-/// 输入 [1,3,512,512] NCHW、取值 [-1,1]；输出同形。加载时仍按
-/// 张量实际 shape 自适应，兼容 NHWC 布局的模型。
+/// 模型事实（test/convert_styles.py、test/verify_styles.py 已实测）：
+/// float32、[-1,1]；anime_gan_v2 为 NCHW [1,3,512,512]，
+/// hayao/shinkai/paprika 为 NHWC [1,512,512,3]。加载时按张量实际
+/// shape 自适应。
 class AnimeEngine {
   AnimeEngine._();
   static final AnimeEngine instance = AnimeEngine._();
 
-  IsolateInterpreter? _interpreter;
-  int _c = 3;
-  int _h = 512;
-  int _w = 512;
-  bool _nchw = true;
+  static const _maxCached = 2;
+  final Map<String, _LoadedModel> _cache = <String, _LoadedModel>{};
+  final Map<String, Future<_LoadedModel>> _loading =
+      <String, Future<_LoadedModel>>{};
 
-  bool loaded = false;
-  String? error;
-  Future<void>? _loading;
+  bool get isReady => _cache.isNotEmpty;
 
-  /// 首次调用时后台加载模型；失败后重试会重新加载。
-  Future<void> ensureLoaded() {
-    if (loaded) return Future.value();
-    _loading ??= _load();
-    return _loading!;
+  /// 预热某个风格（首页后台调用）。
+  Future<void> preload([String key = 'hayao']) => _get(key);
+
+  Future<_LoadedModel> _get(String key) {
+    final cached = _cache[key];
+    if (cached != null) return Future.value(cached);
+    return _loading.putIfAbsent(key, () => _load(key));
   }
 
-  Future<void> _load() async {
+  Future<_LoadedModel> _load(String key) async {
     try {
-      final interpreter =
-          await Interpreter.fromAsset('assets/models/anime_gan_v2.tflite');
+      final style = kAnimeStyles.firstWhere((s) => s.key == key);
+      final interpreter = await Interpreter.fromAsset(style.asset);
       final shape = interpreter.getInputTensor(0).shape;
+      int c, h, w;
+      bool nchw;
       if (shape.length == 4 && shape[1] == 3) {
-        _c = shape[1];
-        _h = shape[2];
-        _w = shape[3];
-        _nchw = true;
+        c = shape[1];
+        h = shape[2];
+        w = shape[3];
+        nchw = true;
       } else if (shape.length == 4 && shape[3] == 3) {
-        _c = shape[3];
-        _h = shape[1];
-        _w = shape[2];
-        _nchw = false;
+        c = shape[3];
+        h = shape[1];
+        w = shape[2];
+        nchw = false;
       } else {
         throw StateError('不支持的模型输入布局: $shape');
       }
-      _interpreter = await IsolateInterpreter.create(address: interpreter.address);
-      loaded = true;
+      final iso =
+          await IsolateInterpreter.create(address: interpreter.address);
+      final model = _LoadedModel(
+          interpreter: iso, c: c, h: h, w: w, nchw: nchw);
+      // 简单 LRU：最多保留 _maxCached 个模型
+      while (_cache.length >= _maxCached) {
+        _cache.remove(_cache.keys.first)?.interpreter.close();
+      }
+      _cache[key] = model;
+      return model;
     } catch (e) {
-      error = e.toString();
-      _loading = null; // 允许下次重试
+      _loading.remove(key); // 允许重试
       rethrow;
+    } finally {
+      _loading.remove(key);
     }
   }
 
   /// 对整图做风格化，返回与原图同尺寸的原始输出（未做强度混合）。
-  Future<WorkingImage> stylize(WorkingImage src) async {
-    await ensureLoaded();
-    final interpreter = _interpreter!;
-    final n = _w * _h;
-    final small = src.resize(_w, _h);
+  Future<WorkingImage> stylize(
+    WorkingImage src, {
+    required String styleKey,
+  }) async {
+    final model = await _get(styleKey);
+    final n = model.w * model.h;
+    final small = src.resize(model.w, model.h);
 
-    final input = Float32List(_c * n);
+    final input = Float32List(model.c * n);
     for (var i = 0; i < n; i++) {
       final r = small.rgb[i * 3] / 127.5 - 1.0;
       final g = small.rgb[i * 3 + 1] / 127.5 - 1.0;
       final b = small.rgb[i * 3 + 2] / 127.5 - 1.0;
-      if (_nchw) {
+      if (model.nchw) {
         input[i] = r;
         input[n + i] = g;
         input[2 * n + i] = b;
@@ -81,15 +127,18 @@ class AnimeEngine {
       }
     }
 
-    final output = Float32List(_c * n);
-    await interpreter.run(input.reshape([1, _c, _h, _w]),
-        output.reshape([1, _c, _h, _w]));
-    final outFlat = output.flatten<double>();
+    final output = Float32List(model.c * n);
+    // 注意：reshape 返回的是嵌套副本，IsolateInterpreter 把结果写进这个副本，
+    // 必须从副本读回（曾因读原始数组拿到全零 → 输出全灰）。
+    final outputNested = output.reshape([1, model.c, model.h, model.w]);
+    await model.interpreter.run(
+        input.reshape([1, model.c, model.h, model.w]), outputNested);
+    final outFlat = outputNested.flatten<double>();
 
     final smallOut = Uint8List(n * 3);
     for (var i = 0; i < n; i++) {
       double r, g, b;
-      if (_nchw) {
+      if (model.nchw) {
         r = outFlat[i];
         g = outFlat[n + i];
         b = outFlat[2 * n + i];
@@ -104,7 +153,7 @@ class AnimeEngine {
     }
 
     final up = WorkingImage.resizeRgbBilinear(
-        smallOut, _w, _h, src.width, src.height);
+        smallOut, model.w, model.h, src.width, src.height);
     return WorkingImage(rgb: up, width: src.width, height: src.height);
   }
 }

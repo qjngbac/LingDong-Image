@@ -36,6 +36,7 @@ class _EditorScreenState extends State<EditorScreen> {
   bool _running = false;
   String? _error;
   double _animeStrength = 0.8;
+  int _styleIndex = 0;
   int _presetIndex = 0;
   double _filmStrength = 1.0;
   bool _compare = false;
@@ -79,7 +80,8 @@ class _EditorScreenState extends State<EditorScreen> {
       _error = null;
     });
     try {
-      final raw = await AnimeEngine.instance.stylize(_original!);
+      final raw = await AnimeEngine.instance
+          .stylize(_original!, styleKey: kAnimeStyles[_styleIndex].key);
       if (!mounted) return;
       setState(() {
         _stylizedRaw = raw;
@@ -196,7 +198,7 @@ class _EditorScreenState extends State<EditorScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('编辑'),
+        title: const Text('灵动图片'),
         actions: [
           if (_originalImg != null)
             IconButton(
@@ -293,12 +295,38 @@ class _EditorScreenState extends State<EditorScreen> {
     final hasResult = _stylizedRaw != null;
     return Column(
       children: [
+        SizedBox(
+          height: 40,
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            itemCount: kAnimeStyles.length,
+            separatorBuilder: (_, _) => const SizedBox(width: 8),
+            itemBuilder: (context, i) {
+              final selected = i == _styleIndex;
+              return ChoiceChip(
+                label: Text(kAnimeStyles[i].label),
+                selected: selected,
+                onSelected: (_) {
+                  if (_running || i == _styleIndex) return;
+                  setState(() => _styleIndex = i);
+                  // 已有结果时切换风格自动重跑
+                  if (_stylizedRaw != null) _runAnime();
+                },
+              );
+            },
+          ),
+        ),
+        const SizedBox(height: 6),
         Row(
           children: [
             Expanded(
               child: FilledButton.icon(
                 icon: Icon(hasResult ? Icons.refresh : Icons.auto_awesome),
-                label: Text(hasResult ? '重新生成' : '生成动漫风'),
+                label: Text(_running
+                    ? '生成中…'
+                    : hasResult
+                        ? '重新生成'
+                        : '生成${kAnimeStyles[_styleIndex].label}风'),
                 onPressed: _running ? null : _runAnime,
               ),
             ),
@@ -327,9 +355,12 @@ class _EditorScreenState extends State<EditorScreen> {
               ),
             ],
           ),
-        if (AnimeEngine.instance.error != null)
-          Text('模型加载失败：${AnimeEngine.instance.error}',
-              style: TextStyle(color: Theme.of(context).colorScheme.error, fontSize: 12)),
+        if (_error != null)
+          Text(_error!,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                  color: Theme.of(context).colorScheme.error, fontSize: 12)),
       ],
     );
   }

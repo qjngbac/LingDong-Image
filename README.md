@@ -1,6 +1,8 @@
-# StyleTransfer —— 图片风格转换 App
+# 灵动图片（工程名 StyleTransfer）—— 图片风格转换 App
 
 把照片转换成动漫风、复古胶片、素描、油画等各种艺术风格（注意：是**画风转换**，不是文件格式转换）。
+
+- **应用名**：灵动图片；打包命名：`灵动图片_v<版本号>_arm64.apk`（如 `灵动图片_v1.1.0_arm64.apk`）
 
 **定位**：本地个人使用，全部处理在手机端完成，**不需要部署服务器**。
 
@@ -47,10 +49,11 @@ PowerShell 下环境变量的等价写法见 [docs/03-环境与构建.md](docs/0
 - [x] 模型下载与 PC 验证：AnimeGANv2 TFLite（[josephrocca/anime-gan-v2-web](https://github.com/josephrocca/anime-gan-v2-web)，MIT）
   - 实测事实：float32、**NCHW** `[1,3,512,512]`、归一化 `[-1,1]`（验证脚本 `test/verify_model.py`，样张输出见 `test/out_norm_*.png`）
 - [x] M1：选图 → 对比 → 保存闭环（image_picker + gal + 本地历史）
-- [x] M2：动漫化推理（tflite_flutter 0.11 IsolateInterpreter，NCHW/NHWC 自适应，强度混合不复推理）
+- [x] M2：动漫化推理 → **升级为 4 种风格**：宫崎骏 / 新海诚 / 油画浓彩 / 人像动漫（后三个由官方仓库模型本地转换，`test/convert_styles.py`）
 - [x] M3：复古滤镜（Flutter fragment shader：调色/伽马/褪色/颗粒/暗角/饱和度，6 个预设，实时预览）
 - [x] `flutter analyze` 零问题、单元测试通过
 - [x] **构建全部通过**：debug APK + release 分包 APK（arm64 34MB / armeabi 29MB / x86_64 38MB）
+- [x] v1.1.0 修复：动漫化输出读取 bug（曾输出全灰"阴影"）、首次保存崩溃（不可变列表）、首页精简、应用改名"灵动图片"、新图标
 - [ ] M4：真机验证与打磨（装到手机实测，见"已知限制"）
 
 ## 安装到手机（30 秒）
@@ -68,4 +71,14 @@ PowerShell 下环境变量的等价写法见 [docs/03-环境与构建.md](docs/0
 1. **本机模拟器跑不起来**：机器没有任何 Hypervisor（`HypervisorPresent=False`），Android Emulator 需要
    AEHD 驱动或 Windows 虚拟机平台，二者安装都需要管理员权限（安装方式见 docs/05）。直接装 APK 到真机最省事。
 2. 模型是 FacePortraitV2 变体：人像效果最佳，风景会呈现柔和的"动漫背景"画风（PC 验证样张即风景）。
+
+## 图标
+
+当前图标为 PIL 程序化生成（`test/make_icon.py`，暖橙渐变 + 白色相框山景 + 星光）。
+想换更精致的 AI 生成图标，提示词参考：
+
+> App 图标设计，扁平现代风格，圆角方形，暖橙到珊瑚粉的对角渐变背景，中央一个白色极简相框轮廓，
+> 相框内是山与太阳的极简白色剪影，右上角一颗四角星闪光，简洁高对比、无文字，适合手机应用图标，1024x1024
+
+拿到 1024px PNG 后运行 `test/make_icon.py` 里同样的尺寸输出流程（或让 ZCode 替换）即可。
 

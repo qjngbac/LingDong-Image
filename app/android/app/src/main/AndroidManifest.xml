@@ -1,6 +1,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <application
-        android:label="style_transfer"
+        android:label="灵动图片"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
         <activity

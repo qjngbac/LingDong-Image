@@ -15,18 +15,13 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
-  bool _engineReady = false;
-  String? _engineError;
   List<String> _history = const [];
 
   @override
   void initState() {
     super.initState();
-    AnimeEngine.instance.ensureLoaded().then((_) {
-      if (mounted) setState(() => _engineReady = true);
-    }).catchError((Object e) {
-      if (mounted) setState(() => _engineError = AnimeEngine.instance.error);
-    });
+    // 后台静默预热模型，首页不再展示引擎状态
+    AnimeEngine.instance.preload().catchError((Object _) {});
     HistoryStore.load().then((list) {
       if (mounted) setState(() => _history = list);
     });
@@ -53,12 +48,10 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('StyleTransfer 图片风格转换')),
+      appBar: AppBar(title: const Text('灵动图片')),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          _engineCard(),
-          const SizedBox(height: 12),
           Row(
             children: [
               Expanded(
@@ -115,30 +108,6 @@ class _HomeScreenState extends State<HomeScreen> {
               },
             ),
         ],
-      ),
-    );
-  }
-
-  Widget _engineCard() {
-    final theme = Theme.of(context);
-    if (_engineError != null) {
-      return Card(
-        color: theme.colorScheme.errorContainer,
-        child: Padding(
-          padding: const EdgeInsets.all(12),
-          child: Text('动漫化模型加载失败：$_engineError',
-              style: TextStyle(color: theme.colorScheme.onErrorContainer)),
-        ),
-      );
-    }
-    return Card(
-      child: ListTile(
-        leading: Icon(
-          _engineReady ? Icons.auto_awesome : Icons.hourglass_top,
-          color: _engineReady ? theme.colorScheme.primary : Colors.grey,
-        ),
-        title: const Text('动漫化引擎'),
-        subtitle: Text(_engineReady ? '模型就绪（AnimeGANv2，离线可用）' : '正在加载模型…'),
       ),
     );
   }

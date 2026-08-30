@@ -18,12 +18,14 @@ class HistoryStore {
 
   static Future<List<String>> load() async {
     final file = _indexFile(await dir());
-    if (!file.existsSync()) return const [];
+    if (!file.existsSync()) return <String>[];
     try {
       final list = jsonDecode(file.readAsStringSync()) as List<dynamic>;
-      return list.cast<String>().where((p) => File(p).existsSync()).toList();
+      // 必须落成可变列表（const/视图列表不可 remove，保存时会崩）
+      return List<String>.of(
+          list.cast<String>().where((p) => File(p).existsSync()));
     } catch (_) {
-      return const [];
+      return <String>[];
     }
   }
 
