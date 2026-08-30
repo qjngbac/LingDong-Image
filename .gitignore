@@ -10,3 +10,4 @@ test/out_*.png
 app/android/build/
 .dart_tool/
 app/.dart_tool/
+*.apk
