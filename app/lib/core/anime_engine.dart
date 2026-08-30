@@ -367,10 +367,11 @@ class AnimeEngine {
         lastBackend = 'XNNPACK-CPU×4';
         return model;
       }
-      // 风格模型：先试 XNNPack（除非曾失败），挂了/报错退普通 CPU（错误均可回传）
+      // 风格模型：普通 CPU 优先——XNNPack 在该机型上会无限挂起 invoke（实机记录，
+      // 官方 AnimeGANv2 图 + XNNPack = 死锁），CPU 失败才退 XNNPack
       Object? lastError;
       final candidates =
-          _xnnFailed.contains(key) ? [false] : [true, false];
+          _xnnFailed.contains(key) ? [true] : [false, true];
       for (final xnn in candidates) {
         _StyleIsolate? iso;
         try {
