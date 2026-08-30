@@ -1,19 +1,25 @@
-# 工作区级忽略：构建产物与缓存都在工作区内，但不进版本库
+# ===========================================================
+# 工作区级忽略规则
+# ===========================================================
+
+# ---------- 构建产物与缓存（体积达数 GB，但不进版本库） ----------
 .gradle/
 .pub-cache/
-app/build/
-app/android/.gradle/
 build/
-test/emulator.log
-test/out_*.png
-*.apk.sha1
+app/build/
 app/android/build/
+app/android/.gradle/
 .dart_tool/
 app/.dart_tool/
+
+# ---------- 打包产物：不入库，改由 GitHub Release 分发 ----------
 *.apk
-docs/
-*.apk
-assets/icon_master.png
+*.apk.sha1
+*.aab
+
+# ---------- 测试脚本生成的输出图（输入图 sample.jpg 需保留） ----------
 test/out_*.png
-test/sample.jpg
 test/emulator.log
+
+# ---------- 内部文档：本地维护，不随本仓库公开发布 ----------
+docs/

@@ -1,0 +1,19 @@
+# ===========================================================
+# 跨平台协作：换行符与二进制声明
+# ===========================================================
+
+# shell 脚本必须保持 LF。
+# Windows 默认 core.autocrlf=true 会在 checkout 时把文本转成 CRLF，
+# 导致 `bash tools/package.sh` 报 "bad interpreter" / $'\r': command not found。
+# 这里显式锁定 LF，保证任何平台检出后脚本都能直接执行。
+*.sh text eol=lf
+
+# 二进制资源：禁止换行转换与 diff，避免被文本规范化损坏
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.tflite binary
+*.pb binary
+*.jar binary
+*.keystore binary
+*.jks binary
