@@ -6,29 +6,20 @@ import 'package:tflite_flutter/tflite_flutter.dart';
 
 import 'working_image.dart';
 
-/// 推理分辨率档位。
-const int kQualityFast = 256; // 快速（约 1/4 算力）
-const int kQualityHd = 512; // 高清
-
-/// 动漫化风格选项（key 对应引擎内部缓存）。
+/// 动漫化风格选项。
 class AnimeStyle {
   final String key;
   final String asset;
   final String label;
-  final bool supportsQuality; // 模型是否为动态分辨率（可切 256/512）
 
-  const AnimeStyle(this.key, this.asset, this.label,
-      {this.supportsQuality = false});
+  const AnimeStyle(this.key, this.asset, this.label);
 }
 
 const kAnimeStyles = <AnimeStyle>[
   // 前三个适合风景/静物，最后一个人像效果最佳
-  AnimeStyle('hayao', 'assets/models/anime_hayao.tflite', '宫崎骏',
-      supportsQuality: true),
-  AnimeStyle('shinkai', 'assets/models/anime_shinkai.tflite', '新海诚',
-      supportsQuality: true),
-  AnimeStyle('paprika', 'assets/models/anime_paprika.tflite', '油画浓彩',
-      supportsQuality: true),
+  AnimeStyle('hayao', 'assets/models/anime_hayao.tflite', '宫崎骏'),
+  AnimeStyle('shinkai', 'assets/models/anime_shinkai.tflite', '新海诚'),
+  AnimeStyle('paprika', 'assets/models/anime_paprika.tflite', '油画浓彩'),
   AnimeStyle('portrait', 'assets/models/anime_gan_v2.tflite', '人像动漫'),
 ];
 
@@ -38,8 +29,6 @@ class _LoadedModel {
   final int h;
   final int w;
   final bool nchw;
-  final String backend;
-  final bool dynamicShape;
 
   _LoadedModel({
     required this.interpreter,
@@ -47,21 +36,17 @@ class _LoadedModel {
     required this.h,
     required this.w,
     required this.nchw,
-    required this.backend,
-    required this.dynamicShape,
   });
 }
 
 /// AnimeGANv2 系列端侧推理引擎，多风格按需加载。
 ///
-/// 提速与稳定性（v1.2.1）：
-/// - 只用 XNNPACK delegate + 4 线程 CPU（GPU delegate 在部分机型上会
-///   死锁/输出异常，已移除）；
-/// - 风格模型为动态分辨率（[1,-1,-1,3]），按 快速256 / 高清512 切换；
-/// - 推理带 90 秒硬超时：超时释放该模型实例并明确报错，绝不无限转圈。
+/// 重要约束（v1.2.2 实机教训）：XNNPack delegate **不支持动态形状模型**
+/// （报 "Unable to create interpreter"），所有模型必须是固定输入尺寸。
+/// 当前全部为 512×512 float16：anime_gan_v2 为 NCHW [1,3,512,512]，
+/// 其余为 NHWC [1,512,512,3]，归一化 [-1,1]，加载时按 shape 自适应。
 ///
-/// 模型事实：float16 权重、[-1,1]；anime_gan_v2 固定 NCHW [1,3,512,512]，
-/// 其余三个为动态 NHWC。加载时按张量实际 shape 自适应。
+/// 推理带 90 秒硬超时：超时释放实例并明确报错，绝不无限转圈。
 /// stylize 返回模型原生分辨率小图，放大与混合由 GPU shader 完成。
 class AnimeEngine {
   AnimeEngine._();
@@ -75,39 +60,28 @@ class AnimeEngine {
       <String, Future<_LoadedModel>>{};
 
   String? lastBackend; // 最近一次推理后端
-  int? lastDurationMs; // 最近一次推理耗时（不含前后处理）
+  int? lastDurationMs; // 最近一次推理耗时
 
   bool get isReady => _cache.isNotEmpty;
 
   /// 预热（首页后台调用）。
-  Future<void> preload([String key = 'hayao', int size = kQualityFast]) =>
-      _get(key, size);
+  Future<void> preload([String key = 'hayao']) => _get(key);
 
-  static String _cacheKey(String key, int size) => '$key@$size';
-
-  Future<_LoadedModel> _get(String key, int size) {
-    final style = kAnimeStyles.firstWhere((s) => s.key == key);
-    final resolved = style.supportsQuality ? size : kQualityHd;
-    final ck = _cacheKey(key, resolved);
-    final cached = _cache[ck];
+  Future<_LoadedModel> _get(String key) {
+    final cached = _cache[key];
     if (cached != null) return Future.value(cached);
-    return _loading.putIfAbsent(ck, () => _load(style, resolved, ck));
+    return _loading.putIfAbsent(key, () => _load(key));
   }
 
-  Future<_LoadedModel> _load(AnimeStyle style, int size, String ck) async {
+  Future<_LoadedModel> _load(String key) async {
     try {
+      final style = kAnimeStyles.firstWhere((s) => s.key == key);
       final options = InterpreterOptions()
         ..threads = 4
         ..addDelegate(XNNPackDelegate());
       final interpreter =
           await Interpreter.fromAsset(style.asset, options: options);
-      var shape = interpreter.getInputTensor(0).shape;
-      var dynamicShape = shape.length == 4 && shape.sublist(0, 4).contains(-1);
-      if (dynamicShape) {
-        interpreter.resizeInputTensor(0, [1, size, size, 3]);
-        interpreter.allocateTensors();
-        shape = interpreter.getInputTensor(0).shape;
-      }
+      final shape = interpreter.getInputTensor(0).shape;
       int c, h, w;
       bool nchw;
       if (shape.length == 4 && shape[1] == 3) {
@@ -126,29 +100,22 @@ class AnimeEngine {
       }
       final iso = await IsolateInterpreter.create(address: interpreter.address);
       final model = _LoadedModel(
-        interpreter: iso,
-        c: c,
-        h: h,
-        w: w,
-        nchw: nchw,
-        backend: 'XNNPACK-CPU×4',
-        dynamicShape: dynamicShape,
-      );
+          interpreter: iso, c: c, h: h, w: w, nchw: nchw);
       final ok = await _sanityCheck(model);
       if (!ok) {
         model.interpreter.close();
         throw Exception('模型自检未通过');
       }
-      _cache[ck] = model;
+      _cache[key] = model;
       while (_cache.length >= _maxCached) {
         final oldestKey = _cache.keys.first;
-        if (oldestKey == ck) break;
+        if (oldestKey == key) break;
         _cache.remove(oldestKey)?.interpreter.close();
       }
       return model;
     } catch (e) {
-      _loading.remove(ck);
-      throw Exception('模型加载失败(${style.label}): $e');
+      _loading.remove(key);
+      throw Exception('模型加载失败($key): $e');
     }
   }
 
@@ -181,14 +148,13 @@ class AnimeEngine {
     }
   }
 
-  /// 对整图做风格化，返回模型原生分辨率的小图（放大/混合由 GPU shader 做）。
+  /// 对整图做风格化，返回模型原生分辨率小图（放大/混合由 GPU shader 做）。
   Future<WorkingImage> stylize(
     WorkingImage src, {
     required String styleKey,
-    int quality = kQualityFast,
   }) async {
     final sw = Stopwatch()..start();
-    final model = await _get(styleKey, quality);
+    final model = await _get(styleKey);
     final n = model.w * model.h;
     final small = src.resize(model.w, model.h);
 
@@ -218,10 +184,10 @@ class AnimeEngine {
           .timeout(_runTimeout);
     } on TimeoutException {
       // 释放卡住的实例（连带杀掉 isolate），下次重试重新加载
-      _cache.remove(_cacheKey(styleKey, model.w));
+      _cache.remove(styleKey);
       model.interpreter.close();
       throw Exception(
-          '推理超时（$_runTimeout 秒级），已中止。设备性能不足或系统限制了后台运行。');
+          '推理超时（90 秒），已中止。设备性能不足或系统限制了后台运行。');
     }
     final outFlat = outputNested.flatten<double>();
 
@@ -243,7 +209,7 @@ class AnimeEngine {
     }
 
     lastDurationMs = sw.elapsedMilliseconds;
-    lastBackend = model.backend;
+    lastBackend = 'XNNPACK-CPU×4';
     return WorkingImage(rgb: smallOut, width: model.w, height: model.h);
   }
 }

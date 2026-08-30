@@ -39,7 +39,6 @@ class _EditorScreenState extends State<EditorScreen> {
   String? _error;
   double _animeStrength = 0.8;
   int _styleIndex = 0;
-  int _quality = kQualityFast; // 快速 256 / 高清 512
   int _presetIndex = 0;
   double _filmStrength = 1.0;
   bool _compare = false;
@@ -97,11 +96,8 @@ class _EditorScreenState extends State<EditorScreen> {
       _error = null;
     });
     try {
-      final small = await AnimeEngine.instance.stylize(
-        _original!,
-        styleKey: kAnimeStyles[_styleIndex].key,
-        quality: _quality,
-      );
+      final small = await AnimeEngine.instance
+          .stylize(_original!, styleKey: kAnimeStyles[_styleIndex].key);
       final img = await small.toUiImage();
       if (!mounted) return;
       setState(() {
@@ -340,14 +336,6 @@ class _EditorScreenState extends State<EditorScreen> {
                 animeStrength: _animeStrength,
                 onStrengthChanged: (v) => setState(() => _animeStrength = v),
                 error: _error,
-                quality: _quality,
-                onQualityChanged: (q) {
-                  setState(() {
-                    _quality = q;
-                    _error = null;
-                  });
-                  if (_hasAnime) _runAnime(); // 切画质自动重跑
-                },
                 timeInfo: _timeInfo,
               )
             else

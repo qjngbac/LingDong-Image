@@ -52,10 +52,11 @@ def inspect_pb(pb_path):
 
 
 def to_tflite(pb_path, out_path, in_name, out_name):
-    # 不传 input_shapes：冻结图本身是动态尺寸 (1,None,None,3)，
-    # 转出的 TFLite 可在手机上按 256/512 切换（resizeInputTensor）
+    # 必须固定输入尺寸：XNNPack delegate 不支持动态形状模型，
+    # 动态模型在 Android 上创建解释器直接失败（实机教训 v1.2.1）
     converter = tf1.lite.TFLiteConverter.from_frozen_graph(
-        pb_path, input_arrays=[in_name], output_arrays=[out_name])
+        pb_path, input_arrays=[in_name], output_arrays=[out_name],
+        input_shapes=INPUT_SHAPE)
     # float16 量化：体积减半，CPU/GPU 均可用（必须先开 DEFAULT 优化）
     converter.optimizations = [tf.lite.Optimize.DEFAULT]
     converter.target_spec.supported_types = [tf.float16]

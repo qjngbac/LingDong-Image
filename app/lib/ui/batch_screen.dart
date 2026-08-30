@@ -101,11 +101,8 @@ class _BatchScreenState extends State<BatchScreen> {
     ui.Image? animeImg;
     try {
       if (_animeEnabled) {
-        final small = await AnimeEngine.instance.stylize(
-          original,
-          styleKey: kAnimeStyles[_styleIndex].key,
-          quality: kQualityFast, // 批量固定快速档
-        );
+        final small = await AnimeEngine.instance
+            .stylize(original, styleKey: kAnimeStyles[_styleIndex].key);
         animeImg = await small.toUiImage();
       }
       final preset = kFilmPresets[_presetIndex];
