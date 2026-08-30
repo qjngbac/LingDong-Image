@@ -1,0 +1,12 @@
+# 工作区级忽略：构建产物与缓存都在工作区内，但不进版本库
+.gradle/
+.pub-cache/
+app/build/
+app/android/.gradle/
+build/
+test/emulator.log
+test/out_*.png
+*.apk.sha1
+app/android/build/
+.dart_tool/
+app/.dart_tool/
