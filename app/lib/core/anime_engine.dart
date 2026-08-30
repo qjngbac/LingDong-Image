@@ -275,7 +275,10 @@ class _StyleIsolate {
       });
 
       port.listen((raw) {
-        final req = raw as _StyleRequest;
+        // 主线程发来的第一条消息是 respPort 握手，不是请求——忽略非请求消息，
+        // 否则这里的类型转换会抛异常炸掉监听器，之后所有请求永远无响应
+        if (raw is! _StyleRequest) return;
+        final req = raw;
         final n = w * h;
         try {
           final floats = Float32List(c * n);
@@ -405,7 +408,7 @@ class AnimeEngine {
       smallOut = await iso
           .run(small.rgb)
           .timeout(_runTimeout, onTimeout: () {
-        throw Exception('推理超时（90 秒），已中止。');
+        throw Exception('推理超时（90 秒，${iso.backend}），已中止。');
       });
     } catch (e) {
       // 出错/超时：杀掉该实例（连带 isolate），下次重试重建；
