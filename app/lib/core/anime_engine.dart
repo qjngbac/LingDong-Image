@@ -60,7 +60,10 @@ class _PortraitEngine {
     try {
       const style = AnimeStyle(
           'portrait', 'assets/models/anime_gan_v2.tflite', '人像动漫');
-      final options = InterpreterOptions()..threads = 4;
+      // 人像模型带 XNNPack 已在实机验证（~17 秒）；v1.4.3 误删导致 40+ 秒
+      final options = InterpreterOptions()
+        ..threads = 4
+        ..addDelegate(XNNPackDelegate());
       final interpreter =
           await Interpreter.fromAsset(style.asset, options: options);
       final shape = interpreter.getInputTensor(0).shape;
@@ -360,18 +363,29 @@ class AnimeEngine {
   Future<Object> _load(String key) async {
     final style = kAnimeStyles.firstWhere((s) => s.key == key);
     try {
+      // 必须按 offset/length 精确切出模型字节：rootBundle 的底层 buffer
+      // 可能带额外容量或偏移，整段取出会混入脏数据导致 invoke 挂起
+      final data = await rootBundle.load(style.asset);
       final bytes =
-          (await rootBundle.load(style.asset)).buffer.asUint8List();
+          data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+      // 快速完整性检查：TFLite 魔数
+      if (bytes.length < 8 ||
+          bytes[4] != 0x54 ||
+          bytes[5] != 0x46 ||
+          bytes[6] != 0x4c ||
+          bytes[7] != 0x33) {
+        throw Exception('模型文件损坏（TFL3 魔数缺失）');
+      }
       if (key == 'portrait') {
         final model = await _PortraitEngine.get();
         lastBackend = 'XNNPACK-CPU×4';
         return model;
       }
       // 风格模型：普通 CPU 优先——XNNPack 在该机型上会无限挂起 invoke（实机记录，
-      // 官方 AnimeGANv2 图 + XNNPack = 死锁），CPU 失败才退 XNNPack
+      // 官方 AnimeGANv2 图 + XNNPack = 死锁）；XNNPack 一旦失败过就永久只用 CPU
       Object? lastError;
       final candidates =
-          _xnnFailed.contains(key) ? [true] : [false, true];
+          _xnnFailed.contains(key) ? [false] : [false, true];
       for (final xnn in candidates) {
         _StyleIsolate? iso;
         try {
