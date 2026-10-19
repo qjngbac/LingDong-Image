@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show SystemNavigator;
 import 'package:image_picker/image_picker.dart';
 
 import '../core/anime_engine.dart';
@@ -17,19 +18,70 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
-  List<HistoryEntry> _history = const [];
+  // 日期分组在加载时算好：build 里做文件 stat 会让每次重建都卡一下。
+  Map<String, List<HistoryEntry>> _groups = const {};
+  bool _loadingHistory = true;
+
+  int get _totalCount =>
+      _groups.values.fold(0, (sum, items) => sum + items.length);
 
   @override
   void initState() {
     super.initState();
     // 后台静默预热模型，首页不再展示引擎状态
-    AnimeEngine.instance.preload().catchError((Object _) {});
+    AnimeEngine.instance.preload().catchError((Object e) {
+      debugPrint('模型预热失败：$e');
+    });
     _reloadHistory();
   }
 
   Future<void> _reloadHistory() async {
-    final list = await HistoryStore.load();
-    if (mounted) setState(() => _history = list);
+    final entries = await HistoryStore.load();
+    final groups = <String, List<HistoryEntry>>{};
+    for (final e in entries) {
+      groups.putIfAbsent(_dateLabel(await _mtimeOf(e.path)), () => []).add(e);
+    }
+    if (!mounted) return;
+    setState(() {
+      _groups = groups;
+      _loadingHistory = false;
+    });
+  }
+
+  Future<DateTime> _mtimeOf(String path) async {
+    try {
+      return await File(path).lastModified();
+    } catch (_) {
+      return DateTime.now();
+    }
+  }
+
+  void _showMessage(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  // 首页按返回直接退出太容易误触，要求两下之内才算确认。
+  DateTime? _lastBackAt;
+
+  Widget _withExitGuard(Widget child) {
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, result) {
+        if (didPop) return;
+        final now = DateTime.now();
+        final last = _lastBackAt;
+        _lastBackAt = now;
+        if (last != null && now.difference(last) < const Duration(seconds: 2)) {
+          SystemNavigator.pop();
+          return;
+        }
+        _showMessage('再按一次返回键退出');
+      },
+      child: child,
+    );
   }
 
   Future<void> _openEditor(String path) async {
@@ -38,8 +90,9 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _openViewer(HistoryEntry entry) async {
-    final deleted = await Navigator.of(context)
-        .push<bool>(PhotoViewerScreen.route(entry.path, entry.tag));
+    final deleted = await Navigator.of(
+      context,
+    ).push<bool>(PhotoViewerScreen.route(entry.path, entry.tag));
     if (deleted == true) _reloadHistory();
   }
 
@@ -50,10 +103,7 @@ class _HomeScreenState extends State<HomeScreen> {
       if (xfile == null || !mounted) return;
       await _openEditor(xfile.path);
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('选图失败：$e')));
-      }
+      _showMessage('选图失败：$e');
     }
   }
 
@@ -61,14 +111,12 @@ class _HomeScreenState extends State<HomeScreen> {
     try {
       final files = await ImagePicker().pickMultiImage(imageQuality: 95);
       if (files.isEmpty || !mounted) return;
-      await Navigator.of(context)
-          .push(BatchScreen.route(files.map((f) => f.path).toList()));
+      await Navigator.of(
+        context,
+      ).push(BatchScreen.route(files.map((f) => f.path).toList()));
       _reloadHistory();
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('选图失败：$e')));
-      }
+      _showMessage('选图失败：$e');
     }
   }
 
@@ -80,18 +128,22 @@ class _HomeScreenState extends State<HomeScreen> {
         content: const Text('仅删除应用内记录，已保存到相册的原图不受影响'),
         actions: [
           TextButton(
-              onPressed: () => Navigator.pop(context, false),
-              child: const Text('取消')),
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('取消'),
+          ),
           FilledButton(
-              onPressed: () => Navigator.pop(context, true),
-              child: const Text('删除')),
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('删除'),
+          ),
         ],
       ),
     );
     if (confirmed != true || !mounted) return;
-    final file = File(entry.path);
-    if (file.existsSync()) file.deleteSync();
-    await HistoryStore.rebuildFromDir();
+    try {
+      await HistoryStore.remove(entry.path);
+    } catch (e) {
+      _showMessage('删除失败：$e');
+    }
     _reloadHistory();
   }
 
@@ -100,36 +152,26 @@ class _HomeScreenState extends State<HomeScreen> {
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('清空全部作品记录？'),
-        content: Text('将删除应用内保存的 ${_history.length} 张副本（不影响系统相册）'),
+        content: Text('将删除应用内保存的 $_totalCount 张副本（不影响系统相册）'),
         actions: [
           TextButton(
-              onPressed: () => Navigator.pop(context, false),
-              child: const Text('取消')),
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('取消'),
+          ),
           FilledButton(
-              onPressed: () => Navigator.pop(context, true),
-              child: const Text('清空')),
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('清空'),
+          ),
         ],
       ),
     );
     if (confirmed != true || !mounted) return;
-    await HistoryStore.clearAll();
-    _reloadHistory();
-  }
-
-  /// 按文件日期分组（插入顺序即最新在前）。
-  Map<String, List<HistoryEntry>> _groupedByDate() {
-    final map = <String, List<HistoryEntry>>{};
-    for (final e in _history) {
-      DateTime mtime;
-      try {
-        mtime = File(e.path).lastModifiedSync();
-      } catch (_) {
-        mtime = DateTime.now();
-      }
-      final label = _dateLabel(mtime);
-      map.putIfAbsent(label, () => []).add(e);
+    try {
+      await HistoryStore.clearAll();
+    } catch (e) {
+      _showMessage('清空失败：$e');
     }
-    return map;
+    _reloadHistory();
   }
 
   String _dateLabel(DateTime d) {
@@ -143,8 +185,9 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   @override
-  Widget build(BuildContext context) {
-    final groups = _groupedByDate();
+  Widget build(BuildContext context) => _withExitGuard(_homeScaffold());
+
+  Widget _homeScaffold() {
     return Scaffold(
       appBar: AppBar(title: const Text('灵动图片')),
       body: RefreshIndicator(
@@ -185,44 +228,53 @@ class _HomeScreenState extends State<HomeScreen> {
             Row(
               children: [
                 Text('我的作品', style: Theme.of(context).textTheme.titleMedium),
-                if (_history.isNotEmpty)
+                if (_totalCount > 0)
                   Padding(
                     padding: const EdgeInsets.only(left: 6),
-                    child: Text('${_history.length} 张（点开查看，长按删除）',
-                        style: Theme.of(context).textTheme.bodySmall),
+                    child: Text(
+                      '$_totalCount 张（点开查看，长按删除）',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
                   ),
                 const Spacer(),
-                if (_history.isNotEmpty)
+                if (_totalCount > 0)
                   TextButton(
                     onPressed: _clearAll,
-                    child: Text('清空',
-                        style: TextStyle(
-                            color: Theme.of(context).colorScheme.error,
-                            fontSize: 13)),
+                    child: Text(
+                      '清空',
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.error,
+                        fontSize: 13,
+                      ),
+                    ),
                   ),
               ],
             ),
             const SizedBox(height: 4),
-            if (_history.isEmpty)
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 32),
+            if (_totalCount == 0)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 32),
                 child: Center(
-                    child: Text('还没有作品，选张照片试试吧\n（保存后自动出现在这里）',
-                        textAlign: TextAlign.center)),
+                  child: Text(
+                    _loadingHistory ? '加载中…' : '还没有作品，选张照片试试吧\n（保存后自动出现在这里）',
+                    textAlign: TextAlign.center,
+                  ),
+                ),
               )
             else ...[
-              for (final entry in groups.entries) ...[
+              for (final entry in _groups.entries) ...[
                 Padding(
                   padding: const EdgeInsets.only(top: 10, bottom: 6),
-                  child: Text(entry.key,
-                      style: Theme.of(context).textTheme.labelLarge),
+                  child: Text(
+                    entry.key,
+                    style: Theme.of(context).textTheme.labelLarge,
+                  ),
                 ),
                 GridView.builder(
                   shrinkWrap: true,
                   physics: const NeverScrollableScrollPhysics(),
                   itemCount: entry.value.length,
-                  gridDelegate:
-                      const SliverGridDelegateWithFixedCrossAxisCount(
+                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
                     crossAxisCount: 3,
                     mainAxisSpacing: 3,
                     crossAxisSpacing: 3,
@@ -237,27 +289,35 @@ class _HomeScreenState extends State<HomeScreen> {
                         child: Stack(
                           fit: StackFit.expand,
                           children: [
-                            Image.file(File(e.path),
-                                fit: BoxFit.cover,
-                                cacheWidth: 300,
-                                errorBuilder: (_, _, _) =>
-                                    const ColoredBox(color: Colors.black12)),
+                            Image.file(
+                              File(e.path),
+                              fit: BoxFit.cover,
+                              cacheWidth: 300,
+                              errorBuilder: (_, _, _) =>
+                                  const ColoredBox(color: Colors.black12),
+                            ),
                             if (e.tag != null)
                               Align(
                                 alignment: Alignment.bottomLeft,
                                 child: Container(
                                   margin: const EdgeInsets.all(4),
                                   padding: const EdgeInsets.symmetric(
-                                      horizontal: 6, vertical: 2),
+                                    horizontal: 6,
+                                    vertical: 2,
+                                  ),
                                   decoration: BoxDecoration(
                                     color: Colors.black54,
                                     borderRadius: BorderRadius.circular(6),
                                   ),
-                                  child: Text(e.tag!,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
-                                          color: Colors.white, fontSize: 10)),
+                                  child: Text(
+                                    e.tag!,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 10,
+                                    ),
+                                  ),
                                 ),
                               ),
                           ],

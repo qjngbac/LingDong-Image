@@ -44,8 +44,9 @@ class _PhotoViewerScreenState extends State<PhotoViewerScreen> {
       await Share.shareXFiles([XFile(widget.path)], text: '灵动图片');
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('分享失败：$e')));
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('分享失败：$e')));
       }
     }
   }
@@ -58,18 +59,27 @@ class _PhotoViewerScreenState extends State<PhotoViewerScreen> {
         content: const Text('仅删除应用内记录，已保存到相册的原图不受影响'),
         actions: [
           TextButton(
-              onPressed: () => Navigator.pop(context, false),
-              child: const Text('取消')),
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('取消'),
+          ),
           FilledButton(
-              onPressed: () => Navigator.pop(context, true),
-              child: const Text('删除')),
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('删除'),
+          ),
         ],
       ),
     );
     if (confirmed != true || !mounted) return;
-    final f = File(widget.path);
-    if (f.existsSync()) f.deleteSync();
-    await HistoryStore.rebuildFromDir();
+    try {
+      await HistoryStore.remove(widget.path);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('删除失败：$e')));
+      }
+      return;
+    }
     if (!mounted) return;
     Navigator.pop(context, true);
   }
@@ -96,9 +106,21 @@ class _PhotoViewerScreenState extends State<PhotoViewerScreen> {
         ),
         actions: [
           if (_barsVisible) ...[
-            IconButton(tooltip: '继续编辑', icon: const Icon(Icons.edit_outlined), onPressed: _edit),
-            IconButton(tooltip: '分享', icon: const Icon(Icons.share_outlined), onPressed: _share),
-            IconButton(tooltip: '删除', icon: const Icon(Icons.delete_outline), onPressed: _delete),
+            IconButton(
+              tooltip: '继续编辑',
+              icon: const Icon(Icons.edit_outlined),
+              onPressed: _edit,
+            ),
+            IconButton(
+              tooltip: '分享',
+              icon: const Icon(Icons.share_outlined),
+              onPressed: _share,
+            ),
+            IconButton(
+              tooltip: '删除',
+              icon: const Icon(Icons.delete_outline),
+              onPressed: _delete,
+            ),
           ],
         ],
       ),
@@ -122,9 +144,7 @@ class _PhotoViewerScreenState extends State<PhotoViewerScreen> {
         child: InteractiveViewer(
           transformationController: _transform,
           maxScale: 5,
-          child: Center(
-            child: Image.file(File(widget.path)),
-          ),
+          child: Center(child: Image.file(File(widget.path))),
         ),
       ),
     );

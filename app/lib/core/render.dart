@@ -1,11 +1,9 @@
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
-import 'package:image/image.dart' as img;
-
 import '../filters/film_presets.dart';
-
-export 'dart:typed_data' show Uint8List;
+import 'style_inference_support.dart';
+import 'working_image.dart';
 
 /// 用 film.frag 在全分辨率下渲染最终效果并编码。
 /// 原图与动漫结果（模型小图）都交给 GPU 做放大、混合和滤镜。
@@ -39,22 +37,25 @@ class FinalRenderer {
       );
     canvas.drawRect(ui.Offset.zero & size, paint);
     final picture = recorder.endRecording();
-    final rendered = await picture.toImage(width, height);
-    picture.dispose();
-    final data = await rendered.toByteData(format: ui.ImageByteFormat.rawRgba);
-    rendered.dispose();
-    if (data == null) throw Exception('渲染结果读取失败');
-    final rgba = data.buffer.asUint8List();
-    final image = img.Image.fromBytes(
-      width: width,
-      height: height,
-      bytes: rgba.buffer,
-      numChannels: 4,
-      order: img.ChannelOrder.rgba,
-    );
-    if (png) {
-      return Uint8List.fromList(img.encodePng(image));
+    try {
+      final rendered = await picture.toImage(width, height);
+      try {
+        final data = await rendered.toByteData(
+          format: ui.ImageByteFormat.rawRgba,
+        );
+        if (data == null) throw StateError('渲染结果读取失败');
+        return encodeRgba(
+          bufferBytes(data),
+          width,
+          height,
+          png: png,
+          quality: jpegQuality,
+        );
+      } finally {
+        rendered.dispose();
+      }
+    } finally {
+      picture.dispose();
     }
-    return Uint8List.fromList(img.encodeJpg(image, quality: jpegQuality));
   }
 }

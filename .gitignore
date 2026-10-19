@@ -12,14 +12,23 @@ app/android/.gradle/
 .dart_tool/
 app/.dart_tool/
 
-# ---------- 打包产物：不入库，改由 GitHub Release 分发 ----------
+# ---------- 签名材料：任何情况下都不入库 ----------
 *.apk
 *.apk.sha1
+*.apk.sha256
 *.aab
+*.jks
+*.keystore
+key.properties
+
+# ---------- 本地工具与助手缓存 ----------
+.workbuddy/
+.workbuddy
 
 # ---------- 测试脚本生成的输出图（输入图 sample.jpg 需保留） ----------
 test/out_*.png
 test/emulator.log
+test/__pycache__/
 
 # ---------- 内部文档：本地维护，不随本仓库公开发布 ----------
 docs/

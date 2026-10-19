@@ -2,12 +2,13 @@
 
 #include <flutter/runtime_effect.glsl>
 
+// uniform 声明顺序即 Dart 侧槽位号，改动必须同步 lib/filters/film_presets.dart 的 FilmShaderSlots。
 uniform sampler2D uImage;   // 原图（显示分辨率）
 uniform sampler2D uAnime;   // 动漫结果（模型原始分辨率，GPU 双线性放大）
 uniform vec2 uSize;         // 图片显示区尺寸（px）
 uniform vec2 uOffset;       // 图片显示区左上角在画布中的偏移（px）
 uniform float uAnimeStrength; // 动漫效果强度 0..1
-uniform float uMode;        // 0=常规胶片 1=素描线稿 2=水彩
+uniform float uMode;        // 0=常规胶片 1=素描线稿 2=水彩 3=漫画 4=版画 5=蓝晒
 uniform float uStrength;    // 胶片滤镜总强度 0..1
 uniform vec3 uColorMul;     // 通道增益
 uniform vec3 uColorAdd;     // 通道偏移
@@ -16,7 +17,7 @@ uniform float uFade;        // 黑位提升（褪色感）
 uniform float uGrain;       // 胶片颗粒
 uniform float uVignette;    // 暗角
 uniform float uSat;         // 饱和度（0 = 黑白）
-uniform float uSeed;        // 颗粒种子（保证同图同参结果一致）
+uniform float uSeed;        // 颗粒种子（同设备稳定；sin 哈希精度随 GPU 变化，跨设备不保证一致）
 
 out vec4 fragColor;
 
@@ -78,9 +79,10 @@ vec3 cyanotype(vec3 c) {
   return mix(vec3(0.90, 0.96, 1.0), vec3(0.03, 0.13, 0.35), v);
 }
 
-// Kuwahara 水彩（象限方差最小者胜出）
+// Kuwahara 水彩（象限方差最小者胜出）。采样必须走 mixedAt，
+// 否则动漫层会在滤镜里被整层丢掉。
 vec3 kuwahara(vec2 uv, vec2 texel) {
-  const float R = 3.0;
+  const int R = 3;
   vec3 bestMean = vec3(0.0);
   float bestVar = 1e9;
   for (int q = 0; q < 4; q++) {
@@ -88,9 +90,9 @@ vec3 kuwahara(vec2 uv, vec2 texel) {
     vec3 sum = vec3(0.0);
     vec3 sum2 = vec3(0.0);
     float n = 0.0;
-    for (float j = 0.0; j <= R; j++) {
-      for (float i = 0.0; i <= R; i++) {
-        vec3 c = texture(uImage, uv + vec2(i, j) * texel * dir).rgb;
+    for (int j = 0; j <= R; j++) {
+      for (int i = 0; i <= R; i++) {
+        vec3 c = mixedAt(uv + vec2(float(i), float(j)) * texel * dir);
         sum += c;
         sum2 += c * c;
         n += 1.0;

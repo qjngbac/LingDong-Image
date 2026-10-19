@@ -5,7 +5,7 @@ import 'package:flutter/material.dart';
 /// 胶片/艺术效果预设，参数喂给 shaders/film.frag。
 class FilmPreset {
   final String name;
-  final int mode; // 0=常规胶片 1=素描线稿 2=水彩
+  final int mode; // 0=常规胶片 1=素描线稿 2=水彩 3=漫画 4=版画 5=蓝晒
   final List<double> colorMul;
   final List<double> colorAdd;
   final double gamma;
@@ -13,6 +13,7 @@ class FilmPreset {
   final double grain;
   final double vignette;
   final double sat;
+  final bool isNone;
 
   const FilmPreset({
     required this.name,
@@ -24,13 +25,12 @@ class FilmPreset {
     this.grain = 0.0,
     this.vignette = 0.0,
     this.sat = 1.0,
+    this.isNone = false,
   });
-
-  bool get isNone => identical(this, kFilmPresets[0]);
 }
 
 const kFilmPresets = <FilmPreset>[
-  FilmPreset(name: '原片'),
+  FilmPreset(name: '原片', isNone: true),
   FilmPreset(
     name: '柯达暖调',
     colorMul: [1.07, 1.00, 0.90],
@@ -80,11 +80,7 @@ const kFilmPresets = <FilmPreset>[
     vignette: 0.50,
     sat: 0.90,
   ),
-  FilmPreset(
-    name: '素描线稿',
-    mode: 1,
-    grain: 0.02,
-  ),
+  FilmPreset(name: '素描线稿', mode: 1, grain: 0.02),
   FilmPreset(
     name: '水彩',
     mode: 2,
@@ -111,22 +107,12 @@ const kFilmPresets = <FilmPreset>[
     grain: 0.03,
     vignette: 0.25,
   ),
-  FilmPreset(
-    name: '版画',
-    mode: 4,
-    sat: 0.15,
-    grain: 0.06,
-    vignette: 0.30,
-  ),
-  FilmPreset(
-    name: '蓝晒',
-    mode: 5,
-    grain: 0.04,
-    vignette: 0.35,
-  ),
+  FilmPreset(name: '版画', mode: 4, sat: 0.15, grain: 0.06, vignette: 0.30),
+  FilmPreset(name: '蓝晒', mode: 5, grain: 0.04, vignette: 0.35),
 ];
 
 /// shaders/film.frag 中 uniform float 的槽位（按声明顺序）。
+/// 改 .frag 里 uniform 的顺序必须同步这里，否则参数会静默错位。
 abstract final class FilmShaderSlots {
   static const size = 0; // vec2 → 0,1
   static const offset = 2; // vec2 → 2,3
@@ -143,10 +129,15 @@ abstract final class FilmShaderSlots {
   static const seed = 18;
 }
 
-/// 全局加载一次 fragment program。
+/// 全局加载一次 fragment program；失败后允许下一个页面重试。
 class FilmShaderHost {
-  static final Future<ui.FragmentProgram> program =
-      ui.FragmentProgram.fromAsset('shaders/film.frag');
+  static Future<ui.FragmentProgram>? _pending;
+
+  static Future<ui.FragmentProgram> get program => _pending ??=
+      ui.FragmentProgram.fromAsset('shaders/film.frag').catchError((Object e) {
+        _pending = null;
+        throw e;
+      });
 }
 
 ui.FragmentShader buildFilmShader(
@@ -160,6 +151,7 @@ ui.FragmentShader buildFilmShader(
   double animeStrength = 0.0,
   double seed = 7.0,
 }) {
+  assert(preset.colorMul.length == 3 && preset.colorAdd.length == 3);
   final shader = program.fragmentShader();
   shader
     ..setFloat(FilmShaderSlots.size, dstSize.width)

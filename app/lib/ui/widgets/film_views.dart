@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -6,7 +7,10 @@ import '../../filters/film_presets.dart';
 
 /// 在画布内按 BoxFit.contain 计算图片的目标矩形。
 Rect fittedRect(Size canvas, Size image) {
-  final scale = (canvas.width / image.width).clamp(0.0, canvas.height / image.height);
+  final scale = math.min(
+    canvas.width / image.width,
+    canvas.height / image.height,
+  );
   final w = image.width * scale;
   final h = image.height * scale;
   return Rect.fromLTWH((canvas.width - w) / 2, (canvas.height - h) / 2, w, h);
@@ -90,7 +94,10 @@ class _FilmPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    final dst = fittedRect(size, Size(image.width.toDouble(), image.height.toDouble()));
+    final dst = fittedRect(
+      size,
+      Size(image.width.toDouble(), image.height.toDouble()),
+    );
     final shaderPaint = filmPaintOrNull(
       program: program,
       image: image,
@@ -103,8 +110,8 @@ class _FilmPainter extends CustomPainter {
     if (shaderPaint != null) {
       canvas.drawRect(dst, shaderPaint);
     } else {
-      final src = Offset.zero &
-          Size(image.width.toDouble(), image.height.toDouble());
+      final src =
+          Offset.zero & Size(image.width.toDouble(), image.height.toDouble());
       canvas.drawImageRect(image, src, dst, Paint());
     }
   }
@@ -122,8 +129,7 @@ class _FilmPainter extends CustomPainter {
 /// 前后对比视图：左侧原图、右侧当前效果，可拖动分割线。
 class CompareView extends StatelessWidget {
   final ui.FragmentProgram? program;
-  final ui.Image before;
-  final ui.Image after;
+  final ui.Image image;
   final ui.Image? anime;
   final FilmPreset preset;
   final double strength;
@@ -134,8 +140,7 @@ class CompareView extends StatelessWidget {
   const CompareView({
     super.key,
     required this.program,
-    required this.before,
-    required this.after,
+    required this.image,
     this.anime,
     required this.preset,
     required this.strength,
@@ -146,33 +151,37 @@ class CompareView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onHorizontalDragUpdate: (d) =>
-          onSplitChanged((split + d.delta.dx / context.size!.width).clamp(0.05, 0.95)),
-      onTapUp: (d) =>
-          onSplitChanged((d.localPosition.dx / context.size!.width).clamp(0.05, 0.95)),
-      child: CustomPaint(
-        size: Size.infinite,
-        painter: _ComparePainter(
-          program: program,
-          before: before,
-          after: after,
-          anime: anime,
-          preset: preset,
-          strength: strength,
-          animeStrength: animeStrength,
-          split: split,
-        ),
-      ),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final width = constraints.maxWidth;
+        void setSplitByDx(double dx) => onSplitChanged(
+          ((dx / (width == 0 ? 1 : width)).clamp(0.05, 0.95)).toDouble(),
+        );
+        return GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onHorizontalDragUpdate: (d) => setSplitByDx(d.localPosition.dx),
+          onTapUp: (d) => setSplitByDx(d.localPosition.dx),
+          child: CustomPaint(
+            size: Size.infinite,
+            painter: _ComparePainter(
+              program: program,
+              image: image,
+              anime: anime,
+              preset: preset,
+              strength: strength,
+              animeStrength: animeStrength,
+              split: split,
+            ),
+          ),
+        );
+      },
     );
   }
 }
 
 class _ComparePainter extends CustomPainter {
   final ui.FragmentProgram? program;
-  final ui.Image before;
-  final ui.Image after;
+  final ui.Image image;
   final ui.Image? anime;
   final FilmPreset preset;
   final double strength;
@@ -181,8 +190,7 @@ class _ComparePainter extends CustomPainter {
 
   _ComparePainter({
     required this.program,
-    required this.before,
-    required this.after,
+    required this.image,
     this.anime,
     required this.preset,
     required this.strength,
@@ -192,27 +200,29 @@ class _ComparePainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    final dst = fittedRect(size, Size(after.width.toDouble(), after.height.toDouble()));
-    final srcBefore = Offset.zero &
-        Size(before.width.toDouble(), before.height.toDouble());
-    final srcAfter =
-        Offset.zero & Size(after.width.toDouble(), after.height.toDouble());
-
+    final dst = fittedRect(
+      size,
+      Size(image.width.toDouble(), image.height.toDouble()),
+    );
+    final src =
+        Offset.zero & Size(image.width.toDouble(), image.height.toDouble());
     final splitX = dst.left + dst.width * split;
 
     // 左侧：纯原图
     canvas.save();
     canvas.clipRect(Offset.zero & Size(splitX, size.height));
-    canvas.drawImageRect(before, srcBefore, dst, Paint());
+    canvas.drawImageRect(image, src, dst, Paint());
     canvas.restore();
 
-    // 右侧：当前效果（shader）
+    // 右侧：当前效果（shader）。裁剪必须限制在图片矩形内，
+    // 否则信箱区会按 CLAMP 边缘色拉出一条拖影。
     canvas.save();
     canvas.clipRect(
-        Offset(splitX, 0) & Size(size.width - splitX, size.height));
+      Rect.fromLTRB(splitX, dst.top, math.max(splitX, size.width), dst.bottom),
+    );
     final shaderPaint = filmPaintOrNull(
       program: program,
-      image: after,
+      image: image,
       anime: anime,
       dst: dst,
       preset: preset,
@@ -222,7 +232,7 @@ class _ComparePainter extends CustomPainter {
     if (shaderPaint != null) {
       canvas.drawRect(dst, shaderPaint);
     } else {
-      canvas.drawImageRect(after, srcAfter, dst, Paint());
+      canvas.drawImageRect(image, src, dst, Paint());
     }
     canvas.restore();
 
@@ -242,19 +252,25 @@ class _ComparePainter extends CustomPainter {
     final icon = Icons.compare_arrows;
     final tp = TextPainter()
       ..text = TextSpan(
-          text: String.fromCharCode(icon.codePoint),
-          style: TextStyle(
-              fontFamily: icon.fontFamily, fontSize: 18, color: Colors.black87))
+        text: String.fromCharCode(icon.codePoint),
+        style: TextStyle(
+          fontFamily: icon.fontFamily,
+          fontSize: 18,
+          color: Colors.black87,
+        ),
+      )
       ..textDirection = TextDirection.ltr;
     tp.layout();
-    tp.paint(canvas, Offset(splitX - tp.width / 2, dst.center.dy - tp.height / 2));
+    tp.paint(
+      canvas,
+      Offset(splitX - tp.width / 2, dst.center.dy - tp.height / 2),
+    );
   }
 
   @override
   bool shouldRepaint(_ComparePainter old) =>
       old.split != split ||
-      old.before != before ||
-      old.after != after ||
+      old.image != image ||
       old.anime != anime ||
       old.preset != preset ||
       old.strength != strength ||

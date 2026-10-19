@@ -1,17 +1,5 @@
-# style_transfer
+# 灵动图片 (StyleTransfer) - Flutter App
 
-A new Flutter project.
+核心应用源码目录。
 
-## Getting Started
-
-This project is a starting point for a Flutter application.
-
-A few resources to get you started if this is your first Flutter project:
-
-- [Learn Flutter](https://docs.flutter.dev/get-started/learn-flutter)
-- [Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Flutter learning resources](https://docs.flutter.dev/reference/learning-resources)
-
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+完整项目说明、构建指南及版本记录请参阅项目根目录 [README.md](../README.md)。

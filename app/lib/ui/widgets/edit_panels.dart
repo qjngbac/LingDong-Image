@@ -3,6 +3,44 @@ import 'package:flutter/material.dart';
 import '../../core/anime_engine.dart';
 import '../../filters/film_presets.dart';
 
+/// 横向单选芯片条：动漫风格、胶片预设、批量页共用。
+class PresetChipStrip extends StatelessWidget {
+  final List<String> labels;
+  final int selectedIndex;
+  final ValueChanged<int> onSelected;
+  final bool enabled;
+  final double height;
+  final EdgeInsets padding;
+
+  const PresetChipStrip({
+    super.key,
+    required this.labels,
+    required this.selectedIndex,
+    required this.onSelected,
+    this.enabled = true,
+    this.height = 40,
+    this.padding = EdgeInsets.zero,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      height: height,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        padding: padding,
+        itemCount: labels.length,
+        separatorBuilder: (_, _) => const SizedBox(width: 8),
+        itemBuilder: (context, i) => ChoiceChip(
+          label: Text(labels[i]),
+          selected: i == selectedIndex,
+          onSelected: enabled ? (_) => onSelected(i) : null,
+        ),
+      ),
+    );
+  }
+}
+
 /// 编辑页底部面板：动漫化标签页内容。
 class AnimePanel extends StatelessWidget {
   final int styleIndex;
@@ -13,8 +51,7 @@ class AnimePanel extends StatelessWidget {
   final VoidCallback onClear;
   final double animeStrength;
   final ValueChanged<double> onStrengthChanged;
-  final VoidCallback? onStrengthChangeEnd;
-  final String? error;
+  final VoidCallback? onStrengthChangeStart;
   final String? timeInfo;
 
   const AnimePanel({
@@ -27,8 +64,7 @@ class AnimePanel extends StatelessWidget {
     required this.onClear,
     required this.animeStrength,
     required this.onStrengthChanged,
-    this.onStrengthChangeEnd,
-    required this.error,
+    this.onStrengthChangeStart,
     required this.timeInfo,
   });
 
@@ -37,24 +73,13 @@ class AnimePanel extends StatelessWidget {
     final style = kAnimeStyles[styleIndex];
     return Column(
       children: [
-        SizedBox(
-          height: 40,
-          child: ListView.separated(
-            scrollDirection: Axis.horizontal,
-            itemCount: kAnimeStyles.length,
-            separatorBuilder: (_, _) => const SizedBox(width: 8),
-            itemBuilder: (context, i) {
-              return ChoiceChip(
-                label: Text(kAnimeStyles[i].label),
-                selected: i == styleIndex,
-                onSelected: running
-                    ? null
-                    : (_) {
-                        if (i != styleIndex) onStyleChanged(i);
-                      },
-              );
-            },
-          ),
+        PresetChipStrip(
+          labels: [for (final s in kAnimeStyles) s.label],
+          selectedIndex: styleIndex,
+          enabled: !running,
+          onSelected: (i) {
+            if (i != styleIndex) onStyleChanged(i);
+          },
         ),
         const SizedBox(height: 6),
         Row(
@@ -62,11 +87,13 @@ class AnimePanel extends StatelessWidget {
             Expanded(
               child: FilledButton.icon(
                 icon: Icon(hasResult ? Icons.refresh : Icons.auto_awesome),
-                label: Text(running
-                    ? '生成中…'
-                    : hasResult
-                        ? '重新生成'
-                        : '生成${style.label}风'),
+                label: Text(
+                  running
+                      ? '生成中…'
+                      : hasResult
+                      ? '重新生成'
+                      : '生成${style.label}风',
+                ),
                 onPressed: running ? null : onRun,
               ),
             ),
@@ -87,22 +114,23 @@ class AnimePanel extends StatelessWidget {
                   value: animeStrength,
                   label: '${(animeStrength * 100).round()}%',
                   onChanged: onStrengthChanged,
-                  onChangeEnd: onStrengthChangeEnd == null
+                  onChangeStart: onStrengthChangeStart == null
                       ? null
-                      : (_) => onStrengthChangeEnd!(),
+                      : (_) => onStrengthChangeStart!(),
                 ),
               ),
-              if (timeInfo != null)
-                Text(timeInfo!,
-                    style: Theme.of(context).textTheme.bodySmall),
+              if (timeInfo != null && timeInfo!.isNotEmpty)
+                Flexible(
+                  child: Text(
+                    timeInfo!,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.end,
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ),
             ],
           ),
-        if (error != null)
-          Text(error!,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                  color: Theme.of(context).colorScheme.error, fontSize: 12)),
       ],
     );
   }
@@ -114,7 +142,7 @@ class FilmPanel extends StatelessWidget {
   final ValueChanged<int> onPresetChanged;
   final double filmStrength;
   final ValueChanged<double> onStrengthChanged;
-  final VoidCallback? onStrengthChangeEnd;
+  final VoidCallback? onStrengthChangeStart;
 
   const FilmPanel({
     super.key,
@@ -122,7 +150,7 @@ class FilmPanel extends StatelessWidget {
     required this.onPresetChanged,
     required this.filmStrength,
     required this.onStrengthChanged,
-    this.onStrengthChangeEnd,
+    this.onStrengthChangeStart,
   });
 
   @override
@@ -130,20 +158,10 @@ class FilmPanel extends StatelessWidget {
     final preset = kFilmPresets[presetIndex];
     return Column(
       children: [
-        SizedBox(
-          height: 40,
-          child: ListView.separated(
-            scrollDirection: Axis.horizontal,
-            itemCount: kFilmPresets.length,
-            separatorBuilder: (_, _) => const SizedBox(width: 8),
-            itemBuilder: (context, i) {
-              return ChoiceChip(
-                label: Text(kFilmPresets[i].name),
-                selected: i == presetIndex,
-                onSelected: (_) => onPresetChanged(i),
-              );
-            },
-          ),
+        PresetChipStrip(
+          labels: [for (final p in kFilmPresets) p.name],
+          selectedIndex: presetIndex,
+          onSelected: onPresetChanged,
         ),
         Row(
           children: [
@@ -153,9 +171,9 @@ class FilmPanel extends StatelessWidget {
                 value: filmStrength,
                 label: '${(filmStrength * 100).round()}%',
                 onChanged: preset.isNone ? null : onStrengthChanged,
-                onChangeEnd: preset.isNone || onStrengthChangeEnd == null
+                onChangeStart: preset.isNone || onStrengthChangeStart == null
                     ? null
-                    : (_) => onStrengthChangeEnd!(),
+                    : (_) => onStrengthChangeStart!(),
               ),
             ),
           ],

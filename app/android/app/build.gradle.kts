@@ -15,10 +15,7 @@ android {
     }
 
     defaultConfig {
-        // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
         applicationId = "dev.local.style_transfer"
-        // You can update the following values to match your application needs.
-        // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
@@ -27,10 +24,11 @@ android {
 
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
+            // 本机自用打包：仍用 debug 签名。正式发布前要换成 key.properties
+            // 注入的独立签名，否则无法平滑升级、也无法上架。
             signingConfig = signingConfigs.getByName("debug")
-            // 老版 tensorflow-lite 与 R8 混淆不兼容，个人应用直接关闭压缩
+            // R8 未做验证：开启前需为 tflite_flutter 补 keep 规则并实测推理，
+            // 因此当前连资源压缩一起关闭。
             isMinifyEnabled = false
             isShrinkResources = false
         }

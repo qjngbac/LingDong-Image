@@ -1,7 +1,17 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- 保存到相册在 Android 9 及以下需要写外部存储；Android 10+ 走 MediaStore 无需权限 -->
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28" />
+    <!-- Android 11+ 包可见性：拍照入口要能解析到系统相机 -->
+    <queries>
+        <intent>
+            <action android:name="android.media.action.IMAGE_CAPTURE" />
+        </intent>
+    </queries>
     <application
         android:label="灵动图片"
         android:name="${applicationName}"
+        android:allowBackup="false"
         android:icon="@mipmap/ic_launcher">
         <activity
             android:name=".MainActivity"
@@ -25,6 +35,14 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
+        <!-- image_cropper 的 Android 端用 startActivityForResult 启动这个 Activity，
+             插件自己不声明，必须由宿主清单声明，否则点裁剪直接 ActivityNotFoundException 崩溃。
+             主题必须用插件自带的 Ucrop.CropTheme：它在 API 35+ 里带 windowOptOutEdgeToEdgeEnforcement，
+             换成裸 AppCompat 主题会让裁剪工具栏顶进状态栏/刘海。 -->
+        <activity
+            android:name="com.yalantis.ucrop.UCropActivity"
+            android:screenOrientation="portrait"
+            android:theme="@style/Ucrop.CropTheme"/>
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
         <meta-data

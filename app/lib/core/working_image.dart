@@ -1,9 +1,12 @@
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:image/image.dart' as img;
+
+import 'style_inference_support.dart';
 
 /// 应用内通用的 RGB 图像数据，处理管线上下传递都用它。
 class WorkingImage {
@@ -11,15 +14,18 @@ class WorkingImage {
   final int width;
   final int height;
 
-  const WorkingImage({
-    required this.rgb,
-    required this.width,
-    required this.height,
-  });
+  WorkingImage({required this.rgb, required this.width, required this.height})
+    : assert(
+        rgb.length == width * height * 3,
+        '像素数据长度与尺寸不符: ${rgb.length} != ${width * height * 3}',
+      );
 
   /// 从文件解码，长边超过 [maxSide] 时等比降采样（控制内存与推理耗时）。
   /// 优先走系统原生解码器（省内存且自动处理 EXIF 方向），失败再用纯 Dart 解码。
-  static Future<WorkingImage> fromFile(String path, {int maxSide = 1600}) async {
+  static Future<WorkingImage> fromFile(
+    String path, {
+    int maxSide = 1600,
+  }) async {
     final bytes = await File(path).readAsBytes();
     try {
       final native = await _decodeNative(bytes, maxSide);
@@ -53,24 +59,38 @@ class WorkingImage {
     int maxSide,
   ) async {
     final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
-    final descriptor = await ui.ImageDescriptor.encoded(buffer);
-    final iw = descriptor.width;
-    final ih = descriptor.height;
-    int tw = iw, th = ih;
-    if (math.max(iw, ih) > maxSide) {
-      final scale = maxSide / math.max(iw, ih);
-      tw = (iw * scale).round();
-      th = (ih * scale).round();
+    ui.ImageDescriptor? descriptor;
+    ui.Codec? codec;
+    try {
+      descriptor = await ui.ImageDescriptor.encoded(buffer);
+      final iw = descriptor.width;
+      final ih = descriptor.height;
+      int tw = iw, th = ih;
+      if (math.max(iw, ih) > maxSide) {
+        final scale = maxSide / math.max(iw, ih);
+        tw = (iw * scale).round();
+        th = (ih * scale).round();
+      }
+      codec = await descriptor.instantiateCodec(
+        targetWidth: tw,
+        targetHeight: th,
+      );
+      final frame = await codec.getNextFrame();
+      final data = await frame.image.toByteData(
+        format: ui.ImageByteFormat.rawRgba,
+      );
+      frame.image.dispose();
+      if (data == null) return null;
+      return WorkingImage(
+        rgb: rgbaToRgb(bufferBytes(data)),
+        width: tw,
+        height: th,
+      );
+    } finally {
+      codec?.dispose();
+      descriptor?.dispose();
+      buffer.dispose();
     }
-    final codec = await descriptor.instantiateCodec(
-        targetWidth: tw, targetHeight: th);
-    final frame = await codec.getNextFrame();
-    final data = await frame.image
-        .toByteData(format: ui.ImageByteFormat.rawRgba);
-    frame.image.dispose();
-    if (data == null) return null;
-    final rgba = data.buffer.asUint8List();
-    return WorkingImage(rgb: rgbaToRgb(rgba), width: tw, height: th);
   }
 
   /// RGBA8888 → RGB888。
@@ -104,26 +124,24 @@ class WorkingImage {
       pixelFormat: ui.PixelFormat.rgba8888,
     );
     final codec = await descriptor.instantiateCodec();
-    final frame = await codec.getNextFrame();
-    return frame.image;
+    try {
+      final frame = await codec.getNextFrame();
+      return frame.image;
+    } finally {
+      codec.dispose();
+      descriptor.dispose();
+      buffer.dispose();
+    }
   }
 
-  Future<Uint8List> encodeJpeg({int quality = 92}) {
-    final image = img.Image.fromBytes(
-      width: width,
-      height: height,
-      bytes: rgba.buffer,
-      numChannels: 4,
-      order: img.ChannelOrder.rgba,
-    );
-    return Future.value(Uint8List.fromList(img.encodeJpg(image, quality: quality)));
-  }
+  Future<Uint8List> encodeJpeg({int quality = 92}) =>
+      encodeRgba(rgba, width, height, quality: quality);
 
   WorkingImage resize(int dw, int dh) => WorkingImage(
-        rgb: resizeRgbBilinear(rgb, width, height, dw, dh),
-        width: dw,
-        height: dh,
-      );
+    rgb: resizeRgbBilinear(rgb, width, height, dw, dh),
+    width: dw,
+    height: dh,
+  );
 
   /// RGB888 数据的双线性缩放。
   static Uint8List resizeRgbBilinear(
@@ -175,3 +193,28 @@ class WorkingImage {
     return WorkingImage(rgb: out, width: a.width, height: a.height);
   }
 }
+
+/// RGBA → JPEG/PNG。编码是纯 Dart 的 CPU 重活，放后台 isolate，
+/// 否则全分辨率导出会长时间卡住 UI 线程。
+Future<Uint8List> encodeRgba(
+  Uint8List rgba,
+  int width,
+  int height, {
+  bool png = false,
+  int quality = 92,
+}) => Isolate.run(() {
+  // 视图类型的 Uint8List 其 .buffer 可能更大或带偏移，直接交给 image 包
+  // 会读到错误区间；收到 isolate 后按需规整成独立缓冲。
+  final bytes =
+      rgba.offsetInBytes == 0 && rgba.buffer.lengthInBytes == rgba.length
+      ? rgba
+      : Uint8List.fromList(rgba);
+  final image = img.Image.fromBytes(
+    width: width,
+    height: height,
+    bytes: bytes.buffer,
+    numChannels: 4,
+    order: img.ChannelOrder.rgba,
+  );
+  return png ? img.encodePng(image) : img.encodeJpg(image, quality: quality);
+});
